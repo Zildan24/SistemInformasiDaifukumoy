@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { useData } from "../context/DataContext";
 import { PlusCircle, MinusCircle, Wallet, History } from "lucide-react";
 import { startOfMonth, isAfter, isSameDay, eachDayOfInterval, startOfDay, endOfDay, format as formatDate } from "date-fns";
@@ -8,13 +8,61 @@ import Slider from 'rc-slider';
 import 'rc-slider/assets/index.css';
 import { Filter, ChevronLeft, ChevronRight } from "lucide-react";
 
+const DEFAULT_EXPENSE_CATEGORIES = [
+  "Operasional",
+  "Gaji / Honor",
+  "Bahan Baku",
+  "Sewa Tempat",
+];
+const CUSTOM_CATEGORIES_STORAGE_KEY = "daifukumoy_custom_expense_categories";
+const CUSTOM_CATEGORY_OPTION = "__custom__";
+
 export default function KeuanganPage() {
   const { transactions, addTransaction, channels, locations } = useData();
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("");
+  const [isCustomCategory, setIsCustomCategory] = useState(false);
+  const [customCategoryInput, setCustomCategoryInput] = useState("");
+  const [customCategories, setCustomCategories] = useState<string[]>([]);
   const [selectedLocationId, setSelectedLocationId] = useState("");
   const [description, setDescription] = useState("");
   const [type] = useState<"expense">("expense");
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(CUSTOM_CATEGORIES_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setCustomCategories(parsed.filter((c): c is string => typeof c === "string" && c.trim().length > 0));
+        }
+      }
+    } catch {
+      // Ignore invalid localStorage payload
+    }
+  }, []);
+
+  const expenseCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    const addUnique = (raw?: string) => {
+      const trimmed = (raw || "").trim();
+      if (!trimmed) return;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(trimmed);
+      }
+    };
+
+    DEFAULT_EXPENSE_CATEGORIES.forEach(addUnique);
+    transactions.forEach(t => {
+      if (t.type === "expense") addUnique(t.category);
+    });
+    customCategories.forEach(addUnique);
+
+    return result;
+  }, [transactions, customCategories]);
 
   // --- Filtering States ---
   const [typeFilter, setTypeFilter] = useState<"all" | "income" | "expense">("all");
@@ -64,23 +112,42 @@ export default function KeuanganPage() {
     setSliderRange([startIdx, type === "all" ? allDates.length - 1 : initialTodayIdx]);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!amount || !category) return;
-    
-    const locationName = selectedChannel?.hasSubLocation 
-      ? (locations.find(l => l.id === selectedLocationId)?.name || "")
-      : category;
+    const finalCategory = (isCustomCategory ? customCategoryInput : category).trim();
+    if (!amount || !finalCategory) return;
 
-    addTransaction({
+    const matchedChannel = channels.find(c => c.name === finalCategory);
+    const locationName = matchedChannel?.hasSubLocation 
+      ? (locations.find(l => l.id === selectedLocationId)?.name || "")
+      : finalCategory;
+
+    await addTransaction({
       type,
       amount: parseInt(amount),
-      category,
+      category: finalCategory,
       description,
       location: locationName,
       date: new Date().toISOString()
     });
-    setAmount(""); setCategory(""); setSelectedLocationId(""); setDescription("");
+
+    const exists = expenseCategories.some(c => c.toLowerCase() === finalCategory.toLowerCase());
+    if (!exists) {
+      const updated = [...customCategories, finalCategory];
+      setCustomCategories(updated);
+      try {
+        localStorage.setItem(CUSTOM_CATEGORIES_STORAGE_KEY, JSON.stringify(updated));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+
+    setAmount("");
+    setCategory("");
+    setCustomCategoryInput("");
+    setIsCustomCategory(false);
+    setSelectedLocationId("");
+    setDescription("");
   };
 
   const formatCurrency = (val: number) => {
@@ -203,17 +270,55 @@ export default function KeuanganPage() {
               />
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Kategori</label>
+              <div className="flex items-center justify-between mb-1.5 ml-1">
+                <label className="block text-[11px] font-medium text-slate-400 uppercase tracking-widest">Kategori</label>
+                {isCustomCategory && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCustomCategory(false);
+                      setCustomCategoryInput("");
+                    }}
+                    className="text-[11px] font-semibold text-primary hover:underline"
+                  >
+                    Pilih dari daftar
+                  </button>
+                )}
+              </div>
               <select 
                 className="w-full px-5 py-3.5 bg-slate-50 border border-slate-100 rounded-2xl focus:bg-white focus:ring-4 focus:ring-primary/5 focus:border-primary outline-none transition-all font-medium text-slate-600"
-                value={category} onChange={(e) => { setCategory(e.target.value); setSelectedLocationId(""); }} required
+                value={isCustomCategory ? CUSTOM_CATEGORY_OPTION : category}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === CUSTOM_CATEGORY_OPTION) {
+                    setIsCustomCategory(true);
+                    setCategory("");
+                  } else {
+                    setIsCustomCategory(false);
+                    setCustomCategoryInput("");
+                    setCategory(val);
+                  }
+                  setSelectedLocationId("");
+                }}
+                required={!isCustomCategory}
               >
                 <option value="">-- Pilih Kategori --</option>
-                  <option value="Operasional">Operasional</option>
-                  <option value="Gaji / Honor">Gaji / Honor</option>
-                  <option value="Bahan Baku">Bahan Baku</option>
-                  <option value="Sewa Tempat">Sewa Tempat</option>
+                {expenseCategories.map(cat => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+                <option value={CUSTOM_CATEGORY_OPTION}>+ Input Kategori Manual...</option>
               </select>
+              {isCustomCategory && (
+                <input
+                  type="text"
+                  className="w-full mt-2.5 px-5 py-3.5 bg-slate-50 border border-primary/30 rounded-2xl focus:bg-white focus:ring-4 focus:ring-primary/10 focus:border-primary outline-none transition-all font-medium text-slate-700"
+                  placeholder="Ketik nama kategori baru (cth: Listrik, Kemasan)"
+                  value={customCategoryInput}
+                  onChange={(e) => setCustomCategoryInput(e.target.value)}
+                  autoFocus
+                  required
+                />
+              )}
             </div>
 
 

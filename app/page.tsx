@@ -13,9 +13,7 @@ import {
   ChevronRight,
   Activity,
   Utensils,
-  ShoppingBag,
   Store,
-  Phone,
   CreditCard,
   Wallet,
   Package,
@@ -583,8 +581,6 @@ function AdminDashboard() {
     stockTransfers
   } = useData();
 
-  const todayStr = useMemo(() => format(new Date(), "yyyy-MM-dd"), []);
-
   // ── DATE FILTER STATE ──────────────────────────────────────────────────────
   const allDates = useMemo(() => {
     const year = 2026;
@@ -641,8 +637,6 @@ function AdminDashboard() {
   }), [transactions, filterStart, filterEnd]);
 
   // ── SCORECARDS ─────────────────────────────────────────────────────────────
-  const pendingPOs = useMemo(() => filteredPOs.filter(po => po.status === "pesanan diterima"), [filteredPOs]);
-
   const omset = useMemo(() => {
     if (filteredLogs.length > 0) {
       return filteredLogs.reduce((sum, log) => {
@@ -686,21 +680,6 @@ function AdminDashboard() {
   const criticalRawMaterialsCount = criticalRawMaterials.length;
 
   // ── CHART DATA ─────────────────────────────────────────────────────────────
-  const poChartData = useMemo(() => {
-    const days = eachDayOfInterval({ start: filterStart, end: filterEnd });
-    if (days.length > 60) {
-      return eachMonthOfInterval({ start: filterStart, end: filterEnd }).map(month => {
-        const ms = startOfMonth(month); const me = endOfMonth(month);
-        const mPOs = filteredPOs.filter(po => isWithinInterval(new Date(po.pickupDate), { start: ms, end: me }));
-        return { label: format(month, "MMM"), qty: mPOs.reduce((s, po) => s + po.quantity, 0), revenue: mPOs.reduce((s, po) => { const p = products.find(prod => prod.id === po.productId); return s + (p?.price || 0) * po.quantity; }, 0) };
-      });
-    }
-    return days.map(day => {
-      const dayPOs = filteredPOs.filter(po => isSameDay(new Date(po.pickupDate), day));
-      return { label: format(day, "dd MMM"), qty: dayPOs.reduce((s, po) => s + po.quantity, 0), revenue: dayPOs.reduce((s, po) => { const p = products.find(prod => prod.id === po.productId); return s + (p?.price || 0) * po.quantity; }, 0) };
-    });
-  }, [filteredPOs, products, filterStart, filterEnd]);
-
   const cashflowChartData = useMemo(() => {
     const days = eachDayOfInterval({ start: filterStart, end: filterEnd });
     if (days.length > 60) {
@@ -733,10 +712,6 @@ function AdminDashboard() {
     });
     return Object.entries(salesMap).map(([name, data]) => ({ name, ...data })).sort((a, b) => b.revenue - a.revenue).slice(0, 3);
   }, [filteredPOs, products]);
-
-  const latestPendingPOs = useMemo(() => pendingPOs.slice(0, 5), [pendingPOs]);
-
-  const pickupReminders = useMemo(() => preOrders.filter(po => po.pickupDate === todayStr && po.status !== "selesai" && po.status !== "siap diambil"), [preOrders, todayStr]);
 
   const COLORS = ["#FF65C5", "#fbbf24", "#3b82f6", "#10b981", "#8b5cf6"];
 
@@ -822,63 +797,6 @@ function AdminDashboard() {
         </div>
       </div>
 
-      {/* Row 2: PO Trend + Pickup Logs */}
-      <div className="grid grid-cols-1 lg:grid-cols-10 gap-6">
-        <div className="bg-white p-5 rounded-3xl shadow-sm border border-gray-100 lg:col-span-7 space-y-4">
-          <div>
-            <h3 className="text-base font-bold text-gray-800 font-montserrat">Tren Penjualan Pre-Order</h3>
-            <p className="text-xs text-gray-400 font-inter">Total kuantitas PO reseller pada periode yang dipilih</p>
-          </div>
-          <div className="h-[280px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={poChartData} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="colorRevenue" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#FF65C5" stopOpacity={0.15} />
-                    <stop offset="95%" stopColor="#FF65C5" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                <XAxis dataKey="label" stroke="#9ca3af" fontSize={10} tickLine={false} axisLine={false} />
-                <YAxis stroke="#9ca3af" fontSize={10} tickLine={false} axisLine={false} />
-                <RechartsTooltip contentStyle={{ borderRadius: "16px", border: "none", boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.05)" }}
-                  formatter={(value: any, name?: string | number) => name === "revenue" ? [formatCurrency(value), "Nominal"] : [value + " pcs", "Kuantitas"]} />
-                <Area type="monotone" dataKey="qty" name="qty" stroke="#FF65C5" strokeWidth={2.5} fillOpacity={1} fill="url(#colorRevenue)" />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-3xl shadow-sm border border-gray-100 lg:col-span-3 flex flex-col h-full space-y-4">
-          <div>
-            <h3 className="text-base font-bold text-gray-800 font-montserrat">Jadwal Penjemputan PO</h3>
-            <p className="text-xs text-gray-400 font-inter">Live Pickup Logs hari ini</p>
-          </div>
-          <div className="flex-1 space-y-2.5 overflow-y-auto pr-1 max-h-[280px] font-inter">
-            {pickupReminders.length > 0 ? pickupReminders.map(po => {
-              const product = products.find(p => p.id === po.productId);
-              return (
-                <div key={po.id} className="flex justify-between items-center bg-yellow-50/40 p-2.5 rounded-2xl border border-yellow-100/70">
-                  <div className="min-w-0 flex-1 pr-2">
-                    <p className="font-bold text-gray-800 text-[11px] truncate">{po.resellerName}</p>
-                    <p className="text-[10px] text-gray-500 truncate">{product?.name.replace("Daifuku ", "")} ({po.quantity} pcs)</p>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="bg-yellow-100/70 text-yellow-800 text-[9px] font-bold px-2 py-0.5 rounded-full uppercase">{po.status === "pesanan diterima" ? "Diterima" : "Dapur"}</span>
-                    {po.resellerPhone && (
-                      <a href={`https://wa.me/${po.resellerPhone.replace(/\D/g, "").replace(/^0/, "62")}`} target="_blank" rel="noopener noreferrer"
-                        className="w-6 h-6 rounded-lg bg-green-50 flex items-center justify-center text-green-600 hover:bg-green-100 transition-colors">
-                        <Phone size={12} fill="currentColor" strokeWidth={0} />
-                      </a>
-                    )}
-                  </div>
-                </div>
-              );
-            }) : <div className="text-center py-12 text-xs text-gray-400 font-medium">Tidak ada jadwal penjemputan tersisa untuk hari ini.</div>}
-          </div>
-        </div>
-      </div>
-
       {/* Row 3: Cashflow + Donut + Top Resellers */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="bg-white p-5 rounded-3xl shadow-sm border border-gray-100 space-y-4">
@@ -935,34 +853,6 @@ function AdminDashboard() {
               </div>
             )) : <div className="text-center py-8 text-xs text-gray-400">Tidak ada data penjualan pada periode ini.</div>}
           </div>
-        </div>
-      </div>
-
-      {/* Row 4: Pending PO Queue */}
-      <div className="bg-white p-5 rounded-3xl shadow-sm border border-gray-100 space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-base font-bold text-gray-800 font-montserrat">Antrean PO Terbaru</h3>
-            <p className="text-xs text-gray-400 font-inter">5 pre-order masuk terbaru yang perlu diproses pada periode ini</p>
-          </div>
-          <Link href="/approval" className="text-xs font-bold text-primary hover:underline flex items-center gap-1 bg-primary/5 px-2.5 py-1.5 rounded-xl border border-primary/10 font-inter">Kelola Status <ChevronRight size={12} /></Link>
-        </div>
-        <div className="space-y-2.5 font-inter">
-          {latestPendingPOs.length > 0 ? latestPendingPOs.map((po) => {
-            const product = products.find(p => p.id === po.productId);
-            return (
-              <div key={po.id} className="flex justify-between items-center bg-gray-50 p-3 rounded-2xl border border-gray-100">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-8 h-8 bg-white rounded-lg flex items-center justify-center text-gray-400 border border-gray-100 shrink-0"><ShoppingBag size={15} /></div>
-                  <div className="min-w-0"><p className="font-bold text-gray-800 text-[11px] truncate">{po.resellerName}</p><p className="text-[9px] text-gray-500 truncate">{product?.name} | {po.quantity} pcs</p></div>
-                </div>
-                <div className="text-right shrink-0">
-                  <p className="font-black text-[11px] text-gray-700">{formatCurrency((product?.price || 0) * po.quantity)}</p>
-                  <p className="text-[9px] text-gray-400">Ambil: {po.pickupDate}</p>
-                </div>
-              </div>
-            );
-          }) : <div className="text-center py-6 text-xs text-gray-400">Tidak ada pesanan masuk dalam antrean pada periode ini.</div>}
         </div>
       </div>
     </div>

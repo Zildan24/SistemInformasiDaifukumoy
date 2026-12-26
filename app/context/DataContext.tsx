@@ -82,6 +82,7 @@ type DataContextType = {
   stockTransfers: StockTransfer[];
   rawMaterials: RawMaterial[];
   rawMaterialLogs: RawMaterialLog[];
+  productionPlans: ProductionPlan[];
   
   // Real Supabase methods
   addTransaction: (transaction: Omit<Transaction, "id">) => Promise<void>;
@@ -147,6 +148,7 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
   const [pricings, setPricings] = useState<Pricing[]>([]);
   const [globalStockLogs, setGlobalStockLogs] = useState<GlobalStockLog[]>([]);
   const [rawMaterialLogs, setRawMaterialLogs] = useState<RawMaterialLog[]>([]);
+  const [productionPlans, setProductionPlans] = useState<ProductionPlan[]>([]);
 
   // 1. Ambil Data (Read/Select) dari Supabase
   const refreshData = async () => {
@@ -351,6 +353,24 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
           isActive: b.is_active,
           clickUrl: b.click_url || undefined
         })));
+      }
+
+      // Production Plans
+      const { data: planData, error: planErr } = await supabase.from('production_plans').select('*');
+      if (planData && !planErr) {
+        setProductionPlans(planData.map(pl => ({
+          id: pl.id?.toString(),
+          target_date: pl.target_date,
+          product_id: pl.product_id?.toString(),
+          channel_id: pl.channel_id?.toString(),
+          location_id: pl.location_id !== null && pl.location_id !== undefined ? pl.location_id.toString() : null,
+          avg_past_week_qty: Number(pl.avg_past_week_qty || 0),
+          target_production_qty: Number(pl.target_production_qty || 0),
+          is_finalized: Boolean(pl.is_finalized),
+          created_at: pl.created_at
+        })));
+      } else if (planErr) {
+        console.error("Gagal menarik data rencana produksi:", planErr);
       }
     } catch (err) {
       console.error("Error refreshing data:", err);
@@ -1283,15 +1303,21 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
     const date = plans[0].target_date;
     const channel_id = plans[0].channel_id;
     const location_id = plans[0].location_id;
+    const channelIdStr = channel_id.toString();
+    const locationIdStr = location_id ? location_id.toString() : null;
 
     let query = supabase.from('production_plans').delete()
       .eq('target_date', date)
-      .eq('channel_id', parseInt(channel_id as string));
+      .eq('channel_id', parseInt(channelIdStr));
     
-    if (location_id) query = query.eq('location_id', parseInt(location_id as string));
+    if (locationIdStr) query = query.eq('location_id', parseInt(locationIdStr));
     else query = query.is('location_id', null);
 
-    await query;
+    const { error: deleteError } = await query;
+    if (deleteError) {
+      console.error(deleteError);
+      throw new Error("Gagal memperbarui rencana produksi lama: " + deleteError.message);
+    }
 
     const payload = plans.map(p => ({
       target_date: p.target_date,
@@ -1303,16 +1329,44 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
       is_finalized: p.is_finalized
     }));
 
-    const { error } = await supabase.from('production_plans').insert(payload);
+    const { data: insertedData, error } = await supabase.from('production_plans').insert(payload).select();
     if (error) {
-      alert("Gagal menyimpan rencana produksi: " + error.message);
       console.error(error);
+      throw new Error("Gagal menyimpan rencana produksi: " + error.message);
     }
+
+    const mappedSaved: ProductionPlan[] = insertedData
+      ? insertedData.map(pl => ({
+          id: pl.id?.toString(),
+          target_date: pl.target_date,
+          product_id: pl.product_id?.toString(),
+          channel_id: pl.channel_id?.toString(),
+          location_id: pl.location_id !== null && pl.location_id !== undefined ? pl.location_id.toString() : null,
+          avg_past_week_qty: Number(pl.avg_past_week_qty || 0),
+          target_production_qty: Number(pl.target_production_qty || 0),
+          is_finalized: Boolean(pl.is_finalized),
+          created_at: pl.created_at
+        }))
+      : plans.map(p => ({
+          ...p,
+          product_id: p.product_id.toString(),
+          channel_id: p.channel_id.toString(),
+          location_id: p.location_id ? p.location_id.toString() : null,
+        }));
+
+    setProductionPlans(prev => [
+      ...prev.filter(pl => !(
+        pl.target_date === date &&
+        pl.channel_id?.toString() === channelIdStr &&
+        (pl.location_id?.toString() || null) === locationIdStr
+      )),
+      ...mappedSaved
+    ]);
   };
 
   const value = {
       products, stocks, transactions, preOrders, productionLogs, channels, locations, pricings,
-      globalStockLogs, stockTransfers, rawMaterials, rawMaterialLogs,
+      globalStockLogs, stockTransfers, rawMaterials, rawMaterialLogs, productionPlans,
       addTransaction, updateStock, addPreOrder, updatePreOrderStatus,
       addProduct, updateProduct, deleteProduct,
       addChannel, updateChannel, deleteChannel, addLocation, updateLocation, deleteLocation,

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { 
@@ -17,31 +17,18 @@ import {
   Share2,
   PackageOpen,
   Box,
-  User,
-  ImageIcon
+  User
 } from "lucide-react";
-import { useData } from "../context/DataContext";
 import { useAuth } from "../context/AuthContext";
-import { SignInButton, SignUpButton, Show, UserButton } from '@clerk/nextjs';
+import { UserButton } from '@clerk/nextjs';
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
-  const { preOrders } = useData();
   const { currentUser, logout, isLoading } = useAuth();
   const [isMounted, setIsMounted] = useState(false);
-
-  const pendingPOs = useMemo(() => {
-    const groups = new Set();
-    preOrders.forEach(po => {
-      if (po.status === "pesanan diterima") {
-        groups.add(`${po.resellerId}_${po.pickupDate}`);
-      }
-    });
-    return groups.size;
-  }, [preOrders]);
 
   useEffect(() => {
     setIsMounted(true);
@@ -62,22 +49,21 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const allNavItems = [
     { name: "Dashboard", href: "/", icon: <LayoutDashboard size={20} />, roles: ["owner", "admin"] },
     { name: "Analitik & Tren", href: "/analytics", icon: <BarChart3 size={20} />, roles: ["owner"] },
-    { name: "Kelola PO", href: "/approval", icon: <ClipboardCheck size={20} />, badge: pendingPOs > 0 ? pendingPOs : null, roles: ["admin"] },
     { name: "Stock Global", href: "/global-stock", icon: <Package size={20} />, roles: ["admin"] },
     { name: "Mutasi Stok", href: "/stock-transfer", icon: <Share2 size={20} />, roles: ["admin"] },
     { name: "Manajemen Bahan Baku", href: "/raw-materials", icon: <Box size={20} />, roles: ["admin"] },
     { name: "Perencanaan Produksi", href: "/planning", icon: <ClipboardList size={20} />, roles: ["admin"] },
     { name: "Stock Opname", href: "/stock", icon: <PackageOpen size={20} />, roles: ["admin"] },
     { name: "Keuangan", href: "/keuangan", icon: <Wallet size={20} />, roles: ["admin"] },
-    { name: "Laporan Bulanan", href: "/reports", icon: <FileText size={20} />, roles: ["owner", "admin"] },
+    { name: "Laporan", href: "/reports", icon: <FileText size={20} />, roles: ["owner", "admin"] },
     { name: "Detail Performa Kanal", href: "/performance", icon: <BarChart3 size={20} />, roles: ["owner", "admin"] },
     { name: "Inventori", href: "/inventory", icon: <Package size={20} />, roles: ["admin"] },
     { name: "Manajemen Kanal", href: "/channels", icon: <Share2 size={20} />, roles: ["admin"] },
-    { name: "Manajemen Banner", href: "/banners", icon: <ImageIcon size={20} />, roles: ["admin"] },
     { name: "Katalog Produk", href: "/reseller", icon: <ShoppingCart size={20} />, roles: ["reseller"] },
     { name: "Riwayat PO", href: "/reseller/history", icon: <ClipboardCheck size={20} />, roles: ["reseller"] },
     { name: "Profil Reseller", href: "/profile", icon: <User size={20} />, roles: ["reseller"] },
   ];
+
 
   const navItems = allNavItems.filter(item => item.roles.includes(currentUser.role));
 
@@ -87,14 +73,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     "/global-stock": { icon: <Package size={20} className="shrink-0 text-white" />, text: "Gudang utama penyimpanan stok sebelum distribusi." },
     "/stock-transfer": { icon: <Share2 size={20} className="shrink-0 text-white" />, text: "Manajemen pengiriman stok dari gudang ke berbagai lokasi." },
     "/planning": { icon: <ClipboardList size={20} className="shrink-0 text-white" />, text: "Tentukan target produksi. Sistem otomatis menghitung rekomendasi berdasar pola penjualan." },
-    "/reports": { icon: <FileText size={20} className="shrink-0 text-white" />, text: "Laporan bulanan komprehensif untuk evaluasi laba rugi dan performa kanal." },
+    "/reports": { icon: <FileText size={20} className="shrink-0 text-white" />, text: "Laporan harian, bulanan, dan tahunan untuk evaluasi laba rugi serta performa kanal." },
     "/keuangan": { icon: <Wallet size={20} className="shrink-0 text-white" />, text: "Kelola arus kas, laba rugi, dan pencatatan keuangan harian dengan mudah." },
     "/inventory": { icon: <Package size={20} className="shrink-0 text-white" />, text: "Manajemen katalog produk master dan penetapan HPP serta harga jual." },
     "/stock": { icon: <PackageOpen size={20} className="shrink-0 text-white" />, text: "Entri data stok awal dan penjualan harian secara efisien." },
     "/performance": { icon: <BarChart3 size={20} className="shrink-0 text-white" />, text: "Analisis performa finansial dan efisiensi produk secara mendetail." },
-    "/approval": { icon: <ClipboardCheck size={20} className="shrink-0 text-white" />, text: "Kelola pesanan dan progres Pre-Order (PO) dari agen reseller." },
     "/channels": { icon: <Share2 size={20} className="shrink-0 text-white" />, text: "Kelola jalur distribusi dan titik lokasi penjualan secara dinamis." },
-    "/banners": { icon: <ImageIcon size={20} className="shrink-0 text-white" />, text: "Kelola slide promosi (carousel) yang tampil di portal Reseller." },
     "/reseller": { icon: <ShoppingCart size={20} className="shrink-0 text-white" />, text: "Pesan produk Daifukumoy favorit pelangganmu di sini." },
     "/reseller/history": { icon: <ClipboardCheck size={20} className="shrink-0 text-white" />, text: "Pantau status dan riwayat pemesanan yang pernah kamu buat." },
     "/profile": { icon: <User size={20} className="shrink-0 text-white" />, text: "Lengkapi data diri dan WhatsApp Anda untuk mengaktifkan fitur PO & Checkout." },
@@ -163,13 +147,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 }`}>
                   {item.name}
                 </span>
-                {item.badge && (
-                  <span className={`bg-red-500 text-white text-xs font-bold px-2 py-1 rounded-full transition-all duration-300 ${
-                    isSidebarOpen ? "opacity-100" : "md:opacity-0 md:hidden"
-                  }`}>
-                    {item.badge}
-                  </span>
-                )}
               </Link>
             );
           })}

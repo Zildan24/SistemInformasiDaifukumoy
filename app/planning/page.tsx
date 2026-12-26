@@ -4,28 +4,25 @@
 import React, { useState, useMemo } from "react";
 import { useData } from "../context/DataContext";
 import { useAuth } from "../context/AuthContext";
-import { ClipboardList, BrainCircuit, Wand2, ArrowRight, PackageOpen } from "lucide-react";
+import { ClipboardList, BrainCircuit, Wand2, ArrowRight, PackageOpen, CheckCircle2 } from "lucide-react";
 import { addDays, format } from "date-fns";
 import { confirmAction, showSuccess } from "../utils/alert";
 
 export default function PlanningPage() {
-  const { products, productionLogs, globalStockLogs, channels, locations, saveProductionPlans, preOrders } = useData();
+  const { products, productionLogs, productionPlans, channels, locations, saveProductionPlans, preOrders } = useData();
   const { currentUser } = useAuth();
 
   const [selectedCanal, setSelectedCanal] = useState<string>("Semua");
   const [selectedSubLocation, setSelectedSubLocation] = useState<string>("");
-  const [targets, setTargets] = useState<Record<string, number>>({});
+  const [draftTargets, setDraftTargets] = useState<Record<string, Record<string, number | "">>>({});
   const [isSaving, setIsSaving] = useState(false);
 
-  // Protect route
-  if (currentUser?.role !== "admin") {
-    return <div className="p-6 text-center text-gray-500">Akses khusus Admin.</div>;
-  }
-
-  const tomorrow = addDays(new Date(), 1);
+  const tomorrow = useMemo(() => addDays(new Date(), 1), []);
   const tomorrowDayOfWeek = tomorrow.getDay();
   const hariIndo = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
   const namaHariBesok = hariIndo[tomorrowDayOfWeek];
+  const tomorrowStr = useMemo(() => format(tomorrow, "yyyy-MM-dd"), [tomorrow]);
+  const activeKey = `${selectedCanal}::${selectedSubLocation}`;
 
   // --- Core Calculation Logic ---
   const calculateRecommendation = (productId: string, canal: string, subLocation?: string) => {
@@ -58,7 +55,39 @@ export default function PlanningPage() {
     };
   };
 
-  const tomorrowStr = format(tomorrow, "yyyy-MM-dd");
+  const activeChannelObj = useMemo(
+    () => channels.find(c => c.name === selectedCanal),
+    [channels, selectedCanal]
+  );
+
+  const activeLocationObj = useMemo(
+    () => (activeChannelObj?.hasSubLocation ? locations.find(l => l.name === selectedSubLocation && l.channelId === activeChannelObj.id) : null),
+    [activeChannelObj, locations, selectedSubLocation]
+  );
+
+  const savedPlansInfo = useMemo(() => {
+    const savedMap: Record<string, number> = {};
+    let isFinalized = false;
+
+    if (!activeChannelObj) return { targets: savedMap, isFinalized };
+    if (activeChannelObj.hasSubLocation && !activeLocationObj) return { targets: savedMap, isFinalized };
+
+    const targetLocId = activeLocationObj ? activeLocationObj.id.toString() : null;
+
+    productionPlans.forEach(pl => {
+      const plLocId = pl.location_id ? pl.location_id.toString() : null;
+      if (
+        pl.target_date === tomorrowStr &&
+        pl.channel_id?.toString() === activeChannelObj.id.toString() &&
+        plLocId === targetLocId
+      ) {
+        savedMap[pl.product_id.toString()] = Number(pl.target_production_qty);
+        if (pl.is_finalized) isFinalized = true;
+      }
+    });
+
+    return { targets: savedMap, isFinalized };
+  }, [productionPlans, tomorrowStr, activeChannelObj, activeLocationObj]);
   
   const resellerTargets = useMemo(() => {
     const rt: Record<string, number> = {};
@@ -89,13 +118,29 @@ export default function PlanningPage() {
             const locs = locations.filter(l => l.channelId === c.id && l.status === "active");
             locs.forEach(loc => {
               const pred = calculateRecommendation(p.id, c.name, loc.name);
+              const savedPlan = productionPlans.find(
+                pl =>
+                  pl.target_date === tomorrowStr &&
+                  pl.product_id?.toString() === p.id.toString() &&
+                  pl.channel_id?.toString() === c.id.toString() &&
+                  pl.location_id?.toString() === loc.id.toString() &&
+                  pl.is_finalized
+              );
               totalAvg += pred.average;
-              totalRec += pred.recommendation;
+              totalRec += savedPlan ? Number(savedPlan.target_production_qty) : pred.recommendation;
             });
           } else {
             const pred = calculateRecommendation(p.id, c.name);
+            const savedPlan = productionPlans.find(
+              pl =>
+                pl.target_date === tomorrowStr &&
+                pl.product_id?.toString() === p.id.toString() &&
+                pl.channel_id?.toString() === c.id.toString() &&
+                !pl.location_id &&
+                pl.is_finalized
+            );
             totalAvg += pred.average;
-            totalRec += pred.recommendation;
+            totalRec += savedPlan ? Number(savedPlan.target_production_qty) : pred.recommendation;
           }
         });
 
@@ -121,7 +166,7 @@ export default function PlanningPage() {
     });
 
     return results;
-  }, [products, productionLogs, tomorrow, selectedCanal, selectedSubLocation, channels, locations, resellerTargets]);
+  }, [products, productionLogs, productionPlans, tomorrow, tomorrowStr, selectedCanal, selectedSubLocation, channels, locations, resellerTargets]);
   
   const reusableWasteMap = useMemo(() => {
     const map: Record<string, number> = {};
@@ -149,23 +194,37 @@ export default function PlanningPage() {
     );
 
     if (isConfirmed) {
-      const newTargets: Record<string, number> = {};
+      const newTargets: Record<string, number | ""> = {};
       Object.keys(predictions).forEach(pid => {
         const originalRec = predictions[pid].recommendation;
         const availableReusable = reusableWasteMap[pid] || 0;
         const finalRec = Math.max(0, originalRec - availableReusable);
         newTargets[pid] = finalRec;
       });
-      setTargets(newTargets);
+      setDraftTargets(prev => ({
+        ...prev,
+        [activeKey]: newTargets
+      }));
       showSuccess("Saran Diterapkan!", "Target produksi telah diisi otomatis berdasarkan pola algoritma.");
     }
   };
 
   const handleTargetChange = (productId: string, val: string) => {
-    setTargets(prev => ({
+    setDraftTargets(prev => ({
       ...prev,
-      [productId]: val === '' ? ('' as any) : parseInt(val) || 0
+      [activeKey]: {
+        ...(prev[activeKey] || {}),
+        [productId]: val === '' ? '' : (parseInt(val, 10) || 0)
+      }
     }));
+  };
+
+  const getTargetInputValue = (productId: string): string => {
+    const draftVal = draftTargets[activeKey]?.[productId];
+    if (draftVal !== undefined) return draftVal.toString();
+    const savedVal = savedPlansInfo.targets[productId];
+    if (savedVal !== undefined) return savedVal.toString();
+    return "";
   };
 
   const handleFinalizePlanning = async () => {
@@ -173,8 +232,8 @@ export default function PlanningPage() {
     
     setIsSaving(true);
     try {
-      const channelObj = channels.find(c => c.name === selectedCanal);
-      const locationObj = channelObj?.hasSubLocation ? locations.find(l => l.name === selectedSubLocation) : null;
+      const channelObj = activeChannelObj;
+      const locationObj = activeLocationObj;
       
       if (!channelObj) {
         alert("Kanal tidak ditemukan. Silakan tambahkan kanal di pengaturan.");
@@ -194,8 +253,15 @@ export default function PlanningPage() {
         if (selectedCanal === "Reseller") {
           finalTarget = resellerTargets[p.id] || 0;
         } else {
-          const targetVal = targets[p.id];
-          finalTarget = targetVal !== undefined && targetVal !== ('' as any) ? Number(targetVal) : (data?.recommendation || 0);
+          const draftVal = draftTargets[activeKey]?.[p.id];
+          const savedVal = savedPlansInfo.targets[p.id];
+          if (draftVal !== undefined && draftVal !== '') {
+            finalTarget = Number(draftVal);
+          } else if (savedVal !== undefined) {
+            finalTarget = Number(savedVal);
+          } else {
+            finalTarget = data?.recommendation || 0;
+          }
         }
 
         plans.push({
@@ -210,6 +276,11 @@ export default function PlanningPage() {
       });
 
       await saveProductionPlans(plans);
+      setDraftTargets(prev => {
+        const next = { ...prev };
+        delete next[activeKey];
+        return next;
+      });
       showSuccess("Target Disimpan!", `Perencanaan produksi untuk ${selectedSubLocation || selectedCanal} berhasil disimpan ke database.`);
     } catch(err: any) {
       alert("Error: " + err.message);
@@ -217,6 +288,11 @@ export default function PlanningPage() {
       setIsSaving(false);
     }
   };
+
+  // Protect route (placed after all hooks to preserve hook order)
+  if (currentUser?.role !== "admin") {
+    return <div className="p-6 text-center text-gray-500">Akses khusus Admin.</div>;
+  }
 
 
   return (
@@ -246,7 +322,6 @@ export default function PlanningPage() {
                   onClick={() => {
                     setSelectedCanal(canal.name);
                     setSelectedSubLocation("");
-                    setTargets({});
                   }}
                   className={`px-6 py-2 rounded-xl text-sm font-bold transition-all whitespace-nowrap ${selectedCanal === canal.name ? "bg-primary text-white shadow-md shadow-primary/30" : "text-gray-500 hover:bg-gray-50"}`}
                 >
@@ -288,10 +363,17 @@ export default function PlanningPage() {
         ) : (
           <>
             <div className="p-4 border-b border-gray-50 flex flex-col sm:flex-row justify-between sm:items-center gap-3 px-6 bg-white">
-               <span className="text-sm font-bold text-primary bg-primary/5 px-3 py-1.5 rounded-lg border border-primary/10 flex items-center gap-2 self-start">
-                 <PackageOpen size={16} /> 
-                 {selectedCanal === "Semua" ? "Akumulasi Seluruh Kanal" : `Data Riwayat: ${selectedSubLocation || selectedCanal}`}
-               </span>
+               <div className="flex flex-wrap items-center gap-2">
+                 <span className="text-sm font-bold text-primary bg-primary/5 px-3 py-1.5 rounded-lg border border-primary/10 flex items-center gap-2 self-start">
+                   <PackageOpen size={16} /> 
+                   {selectedCanal === "Semua" ? "Akumulasi Seluruh Kanal" : `Data Riwayat: ${selectedSubLocation || selectedCanal}`}
+                 </span>
+                 {selectedCanal !== "Semua" && savedPlansInfo.isFinalized && (
+                   <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200 flex items-center gap-1.5">
+                     <CheckCircle2 size={14} /> Sudah Difinalisasi
+                   </span>
+                 )}
+               </div>
                {selectedCanal !== "Semua" && selectedCanal !== "Reseller" && (
                  <button 
                   onClick={handleApplyRecommendations}
@@ -328,7 +410,7 @@ export default function PlanningPage() {
                 <tbody>
                   {products.map(p => {
                     const data = predictions[p.id];
-                    const targetVal = targets[p.id] !== undefined ? targets[p.id].toString() : "";
+                    const targetVal = getTargetInputValue(p.id);
                     const availableReusable = reusableWasteMap[p.id] || 0;
                     const rekomendasiBaru = Math.max(0, (data?.recommendation || 0) - availableReusable);
 

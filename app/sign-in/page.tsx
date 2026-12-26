@@ -22,11 +22,85 @@ export default function SignInPage() {
 
   const [cooldown, setCooldown] = useState(0);
 
-  // MFA state
+  // MFA / Device Trust state
   const [mfaCode, setMfaCode] = useState("");
-  const [mfaStrategy, setMfaStrategy] = useState<"totp" | "phone_code" | "email_code">("totp");
+  const [mfaStrategy, setMfaStrategy] = useState<"totp" | "phone_code" | "email_code" | "backup_code">("email_code");
 
   const isLoaded = isClerkLoaded && signIn !== null;
+
+  const clerkMessage = (err: any, fallback: string) =>
+    err?.errors?.[0]?.longMessage ||
+    err?.errors?.[0]?.message ||
+    err?.message ||
+    fallback;
+
+  const normalizeStatus = (status: unknown) => {
+    const raw = String(status ?? "");
+    if (raw === "needs_second_faktor") return "needs_second_factor";
+    return raw;
+  };
+
+  const needsDeviceOrMfa = (status: string) =>
+    status === "needs_second_factor" || status === "needs_client_trust";
+
+  const prepareSecondFactorFlow = async () => {
+    const factors = ((signIn as any)?.supportedSecondFactors ?? []) as { strategy?: string }[];
+    const totp = factors.find((f) => f.strategy === "totp");
+    const phone = factors.find((f) => f.strategy === "phone_code");
+    const emailCode = factors.find((f) => f.strategy === "email_code");
+    const backup = factors.find((f) => f.strategy === "backup_code");
+    const mfa = (signIn as any)?.mfa;
+    const status = normalizeStatus(signIn?.status);
+
+    // MFA authenticator takes precedence when the user has it enabled
+    if (totp && status === "needs_second_factor") {
+      setMfaStrategy("totp");
+      return;
+    }
+
+    if (emailCode) {
+      setMfaStrategy("email_code");
+      if (typeof mfa?.sendEmailCode === "function") {
+        const { error } = await mfa.sendEmailCode();
+        if (error) throw error;
+      } else if (typeof (signIn as any).prepareSecondFactor === "function") {
+        await (signIn as any).prepareSecondFactor({ strategy: "email_code" });
+      }
+      return;
+    }
+
+    if (phone) {
+      setMfaStrategy("phone_code");
+      if (typeof mfa?.sendPhoneCode === "function") {
+        const { error } = await mfa.sendPhoneCode();
+        if (error) throw error;
+      } else if (typeof (signIn as any).prepareSecondFactor === "function") {
+        await (signIn as any).prepareSecondFactor({ strategy: "phone_code" });
+      }
+      return;
+    }
+
+    if (totp) {
+      setMfaStrategy("totp");
+      return;
+    }
+
+    if (backup) {
+      setMfaStrategy("backup_code");
+      return;
+    }
+
+    if (typeof mfa?.sendEmailCode === "function") {
+      setMfaStrategy("email_code");
+      const { error } = await mfa.sendEmailCode();
+      if (error) throw error;
+      return;
+    }
+
+    throw new Error(
+      "Perangkat baru perlu verifikasi, tapi metode OTP tidak tersedia. Coba Continue with Google, atau nonaktifkan Device Trust di Clerk Dashboard."
+    );
+  };
 
   // Handle countdown timer for rate limiting
   useEffect(() => {
@@ -80,42 +154,26 @@ export default function SignInPage() {
       const result = await signIn!.password({
         identifier: email,
         password,
-      });
+      } as any);
+      if (result?.error) {
+        setErrorMsg(clerkMessage(result.error, "Gagal melakukan sign in. Silakan coba lagi."));
+        return;
+      }
 
-      // @ts-ignore — result shape from Clerk
-      const status = result?.status ?? signIn!.status;
+      const status = normalizeStatus(result?.status ?? signIn!.status);
 
       if (status === "complete") {
         await finalizeSignIn();
-      } else if (status === "needs_second_factor") {
-        // Determine which MFA strategy is available
-        const supportedStrategies = signIn!.supportedSecondFactors ?? [];
-        const totp = supportedStrategies.find((f: any) => f.strategy === "totp");
-        const phone = supportedStrategies.find((f: any) => f.strategy === "phone_code");
-        const emailCode = supportedStrategies.find((f: any) => f.strategy === "email_code");
-
-        if (totp) {
-          setMfaStrategy("totp");
-        } else if (phone) {
-          setMfaStrategy("phone_code");
-          // Trigger OTP delivery
-          await signIn!.prepareSecondFactor({ strategy: "phone_code" });
-        } else if (emailCode) {
-          setMfaStrategy("email_code");
-          await signIn!.prepareSecondFactor({ strategy: "email_code" });
-        }
-
+      } else if (needsDeviceOrMfa(status)) {
+        // Device baru / MFA: laptop yang sudah trusted tidak masuk sini
+        await prepareSecondFactorFlow();
         setStep(3);
       } else {
-        setErrorMsg("Status sign in tidak dikenal: " + status);
+        setErrorMsg("Status sign in tidak lengkap: " + status);
       }
     } catch (err: any) {
       console.error("Clerk sign-in error:", err);
-      const message =
-        err?.errors?.[0]?.message ||
-        err?.errors?.[0]?.longMessage ||
-        "Gagal melakukan sign in. Silakan coba lagi.";
-      setErrorMsg(message);
+      setErrorMsg(clerkMessage(err, "Gagal melakukan sign in. Silakan coba lagi."));
     } finally {
       setIsLoading(false);
     }
@@ -129,13 +187,34 @@ export default function SignInPage() {
     setErrorMsg("");
 
     try {
-      const result = await signIn!.attemptSecondFactor({
-        strategy: mfaStrategy,
-        code: mfaCode,
-      });
+      const mfa = (signIn as any)?.mfa;
+      let verifyError: any = null;
 
-      // @ts-ignore
-      const status = result?.status ?? signIn!.status;
+      if (typeof mfa?.verifyTOTP === "function" || typeof mfa?.verifyEmailCode === "function") {
+        if (mfaStrategy === "totp") {
+          ({ error: verifyError } = await mfa.verifyTOTP({ code: mfaCode }));
+        } else if (mfaStrategy === "phone_code") {
+          ({ error: verifyError } = await mfa.verifyPhoneCode({ code: mfaCode }));
+        } else if (mfaStrategy === "backup_code") {
+          ({ error: verifyError } = await mfa.verifyBackupCode({ code: mfaCode }));
+        } else {
+          ({ error: verifyError } = await mfa.verifyEmailCode({ code: mfaCode }));
+        }
+      } else {
+        const result = await (signIn as any).attemptSecondFactor({
+          strategy: mfaStrategy === "backup_code" ? "backup_code" : mfaStrategy,
+          code: mfaCode,
+        });
+        verifyError = result?.error ?? null;
+      }
+
+      if (verifyError) {
+        setErrorMsg(clerkMessage(verifyError, "Kode verifikasi salah atau sudah kadaluarsa."));
+        setMfaCode("");
+        return;
+      }
+
+      const status = normalizeStatus(signIn!.status);
 
       if (status === "complete") {
         await finalizeSignIn();
@@ -144,11 +223,7 @@ export default function SignInPage() {
       }
     } catch (err: any) {
       console.error("MFA error:", err);
-      const message =
-        err?.errors?.[0]?.message ||
-        err?.errors?.[0]?.longMessage ||
-        "Kode verifikasi salah atau sudah kadaluarsa.";
-      setErrorMsg(message);
+      setErrorMsg(clerkMessage(err, "Kode verifikasi salah atau sudah kadaluarsa."));
       setMfaCode("");
     } finally {
       setIsLoading(false);
@@ -214,7 +289,13 @@ export default function SignInPage() {
         <div className="flex flex-col items-center mb-6">
           <img src="/logo.png" alt="Daifukumoy Logo" className="w-12 h-12 object-contain mb-4" />
           <h1 className="text-[1.25rem] font-bold text-[#111827] mb-1.5 text-center leading-snug">
-            {step === 1 ? "Sign in" : step === 2 ? "Enter your password" : "Verifikasi 2 Langkah"}
+            {step === 1
+              ? "Sign in"
+              : step === 2
+              ? "Enter your password"
+              : mfaStrategy === "totp"
+              ? "Verifikasi 2 Langkah"
+              : "Verifikasi perangkat baru"}
           </h1>
           <p className="text-[0.875rem] text-[#6B7280] text-center leading-snug">
             {step === 1
@@ -225,7 +306,9 @@ export default function SignInPage() {
               ? "Masukkan kode dari aplikasi authenticator kamu"
               : mfaStrategy === "phone_code"
               ? "Masukkan kode OTP yang dikirim ke nomor HP kamu"
-              : "Masukkan kode OTP yang dikirim ke email kamu"}
+              : mfaStrategy === "backup_code"
+              ? "Masukkan kode cadangan akun kamu"
+              : "Kode OTP sudah dikirim ke email akun ini. Perangkat baru perlu verifikasi sekali sebelum bisa masuk."}
           </p>
         </div>
 
@@ -428,15 +511,25 @@ export default function SignInPage() {
             {/* OTP Code Input */}
             <div className="flex flex-col gap-1.5 mb-6">
               <label className="text-[0.8125rem] font-semibold text-[#111827]">
-                {mfaStrategy === "totp" ? "Kode Authenticator" : "Kode OTP"}
+                {mfaStrategy === "totp"
+                  ? "Kode Authenticator"
+                  : mfaStrategy === "backup_code"
+                  ? "Kode cadangan"
+                  : "Kode OTP"}
               </label>
               <input
                 type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                maxLength={6}
+                inputMode={mfaStrategy === "backup_code" ? "text" : "numeric"}
+                pattern={mfaStrategy === "backup_code" ? undefined : "[0-9]*"}
+                maxLength={mfaStrategy === "backup_code" ? 24 : 6}
                 value={mfaCode}
-                onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, ""))}
+                onChange={(e) =>
+                  setMfaCode(
+                    mfaStrategy === "backup_code"
+                      ? e.target.value.trim()
+                      : e.target.value.replace(/\D/g, "")
+                  )
+                }
                 required
                 autoFocus
                 className="w-full h-12 border border-[#D1D5DB] rounded-md px-3 text-center text-xl tracking-[0.5em] font-bold focus:outline-none focus:border-[#ff65c5] transition-colors text-gray-800"
@@ -445,7 +538,9 @@ export default function SignInPage() {
               <p className="text-[0.75rem] text-[#9CA3AF] text-center mt-1">
                 {mfaStrategy === "totp"
                   ? "Buka aplikasi authenticator (Google Authenticator / Authy) dan masukkan kode 6 digit."
-                  : "Masukkan kode 6 digit yang telah dikirimkan."}
+                  : mfaStrategy === "backup_code"
+                  ? "Gunakan salah satu backup code yang disimpan saat mengaktifkan MFA."
+                  : "Cek inbox (dan folder spam) lalu masukkan kode 6 digit. Setelah berhasil, akun yang sama bisa dipakai di banyak perangkat sekaligus."}
               </p>
             </div>
 
@@ -466,6 +561,28 @@ export default function SignInPage() {
                 </svg>
               ) : "Verifikasi ▸"}
             </button>
+
+            {(mfaStrategy === "email_code" || mfaStrategy === "phone_code") && (
+              <button
+                type="button"
+                disabled={isLoading || cooldown > 0}
+                onClick={async () => {
+                  if (!isLoaded || cooldown > 0) return;
+                  setIsLoading(true);
+                  setErrorMsg("");
+                  try {
+                    await prepareSecondFactorFlow();
+                  } catch (err: any) {
+                    setErrorMsg(clerkMessage(err, "Gagal mengirim ulang kode."));
+                  } finally {
+                    setIsLoading(false);
+                  }
+                }}
+                className="mt-3 text-[0.8125rem] font-semibold text-[#ff65c5] hover:underline cursor-pointer"
+              >
+                Kirim ulang kode
+              </button>
+            )}
 
             {/* Back Link */}
             <div className="mt-6 text-center text-xs text-gray-500">
