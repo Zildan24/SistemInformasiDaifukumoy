@@ -16,6 +16,7 @@ export type Product = {
   hpp?: number;
   prices?: Record<string, number>;
   isActive?: boolean;
+  barcode?: string;
 };
 
 export type Pricing = {
@@ -62,7 +63,7 @@ export type PreOrder = {
 export type ProductionLog = { id: string; date: string; productId: string; morningProduction: number; soldQuantity: number; realWaste?: number; reusableWaste?: number; canal?: string; subLocation?: string; hppSnapshot?: number; priceSnapshot?: number; };
 export type GlobalStockLog = { id: string; date: string; productId: string; type: "in" | "out"; quantity: number; description: string; };
 export type StockTransfer = { id: string; date: string; productId: string; quantity: number; destination: string; };
-export type RawMaterial = { id: string; name: string; unit: string; minStock: number; currentStock: number; };
+export type RawMaterial = { id: string; name: string; unit: string; minStock: number; currentStock: number; barcode?: string; };
 export type RawMaterialLog = { id: string; rawMaterialId: string; date: string; type: "in" | "out"; quantity: number; description: string; };
 export type Channel = { id: string; name: string; description: string; status: "active" | "inactive"; hasSubLocation: boolean; };
 export type Location = { id: string; channelId: string; name: string; address: string; status: "active" | "inactive"; };
@@ -198,6 +199,7 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
             description: p.description || '',
             imageUrl: p.image_url || '',
             isActive: p.is_active,
+            barcode: p.barcode || '',
             prices
           };
         }));
@@ -306,7 +308,8 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
           name: rm.name,
           unit: rm.unit,
           minStock: rm.safety_stock,
-          currentStock: rm.current_stock
+          currentStock: rm.current_stock,
+          barcode: rm.barcode || ''
         })));
       }
 
@@ -528,6 +531,9 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
 
     if (error) alert("Gagal menambah transaksi: " + error.message);
     else if (data) {
+      const resolvedLocation =
+        t.location ||
+        (data.location_id ? locations.find(l => l.id === data.location_id.toString())?.name : undefined);
       setTransactions([{
         id: data.id.toString(),
         type: data.type === 'Pemasukan' ? 'income' : 'expense',
@@ -535,7 +541,8 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
         category: data.category,
         date: data.recorded_at,
         description: data.notes || '',
-        locationId: data.location_id?.toString()
+        locationId: data.location_id?.toString(),
+        location: resolvedLocation
       }, ...transactions]);
     }
   };
@@ -900,8 +907,33 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  // Helper: Generate sequential barcode (PRD-xxx / BBK-xxx)
+  const generateNextBarcode = async (table: 'products' | 'raw_materials', prefix: 'PRD' | 'BBK'): Promise<string> => {
+    const regex = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+    let maxNum = 0;
+
+    const { data: existingRows } = await supabase.from(table).select('barcode');
+    if (existingRows) {
+      existingRows.forEach((row: { barcode?: string | null }) => {
+        if (row.barcode) {
+          const match = row.barcode.trim().match(regex);
+          if (match) {
+            const num = parseInt(match[1], 10);
+            if (num > maxNum) maxNum = num;
+          }
+        }
+      });
+    }
+
+    return `${prefix}-${String(maxNum + 1).padStart(3, '0')}`;
+  };
+
   // Products
   const addProduct = async (product: Omit<Product, "id">) => {
+    const finalBarcode = product.barcode?.trim()
+      ? product.barcode.trim().toUpperCase()
+      : await generateNextBarcode('products', 'PRD');
+
     const { data, error } = await supabase.from('products').insert([{
       name: product.name,
       general_price: product.price,
@@ -909,7 +941,8 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
       description: product.description,
       image_url: product.imageUrl,
       category: product.category,
-      is_active: product.isActive ?? true
+      is_active: product.isActive ?? true,
+      barcode: finalBarcode
     }]).select().single();
 
     if (error) alert("Gagal tambah produk: " + error.message);
@@ -923,6 +956,7 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
         description: data.description || '',
         imageUrl: data.image_url || '',
         isActive: data.is_active,
+        barcode: data.barcode || finalBarcode,
         prices: product.prices || {}
       };
       
@@ -963,6 +997,7 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
     if (updatedProduct.description !== undefined) payload.description = updatedProduct.description;
     if (updatedProduct.imageUrl !== undefined) payload.image_url = updatedProduct.imageUrl;
     if (updatedProduct.isActive !== undefined) payload.is_active = updatedProduct.isActive;
+    if (updatedProduct.barcode !== undefined) payload.barcode = updatedProduct.barcode.trim() ? updatedProduct.barcode.trim().toUpperCase() : null;
 
     const { data, error } = await supabase.from('products').update(payload).eq('id', id).select().single();
 
@@ -991,6 +1026,7 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
         description: data.description || '', 
         imageUrl: data.image_url || '', 
         isActive: data.is_active,
+        barcode: data.barcode || '',
         prices: updatedProduct.prices || p.prices
       } : p));
     }
@@ -1044,11 +1080,16 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
 
   // Raw Materials
   const addRawMaterial = async (item: Omit<RawMaterial, "id">) => {
+    const finalBarcode = item.barcode?.trim()
+      ? item.barcode.trim().toUpperCase()
+      : await generateNextBarcode('raw_materials', 'BBK');
+
     const { data, error } = await supabase.from('raw_materials').insert([{
       name: item.name,
       safety_stock: item.minStock,
       current_stock: item.currentStock,
-      unit: item.unit
+      unit: item.unit,
+      barcode: finalBarcode
     }]).select().single();
     if (error) throw new Error(error.message);
     if (data) {
@@ -1057,7 +1098,8 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
         name: data.name,
         unit: data.unit,
         minStock: data.safety_stock,
-        currentStock: data.current_stock
+        currentStock: data.current_stock,
+        barcode: data.barcode || finalBarcode
       }]);
     }
   };
@@ -1068,6 +1110,7 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
     if (item.minStock !== undefined) payload.safety_stock = item.minStock;
     if (item.currentStock !== undefined) payload.current_stock = item.currentStock;
     if (item.unit !== undefined) payload.unit = item.unit;
+    if (item.barcode !== undefined) payload.barcode = item.barcode.trim() ? item.barcode.trim().toUpperCase() : null;
     
     const { data, error } = await supabase.from('raw_materials').update(payload).eq('id', id).select().single();
     if (error) throw new Error(error.message);
@@ -1077,7 +1120,8 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
         name: data.name,
         unit: data.unit,
         minStock: data.safety_stock,
-        currentStock: data.current_stock
+        currentStock: data.current_stock,
+        barcode: data.barcode || ''
       } : rm));
     }
   };

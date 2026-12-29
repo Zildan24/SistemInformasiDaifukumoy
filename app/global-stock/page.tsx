@@ -3,9 +3,10 @@
 import React, { useState, useMemo } from "react";
 import { useData } from "../context/DataContext";
 import { useAuth } from "../context/AuthContext";
-import { Package, Plus, History, TrendingUp, TrendingDown } from "lucide-react";
+import { Package, Plus, History, TrendingUp, TrendingDown, Camera, QrCode, X, Trash2 } from "lucide-react";
 import { format } from "date-fns";
 import { showSuccess, confirmAction, showError } from "../utils/alert";
+import QrScannerModal from "../components/QrScannerModal";
 
 export default function GlobalStockPage() {
   const { products, stocks, globalStockLogs, addGlobalStockLog } = useData();
@@ -15,6 +16,13 @@ export default function GlobalStockPage() {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [addForm, setAddForm] = useState({ productId: "", quantity: 1, description: "Hasil Produksi Dapur" });
   const [selectedCategory, setSelectedCategory] = useState<string>("");
+  const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [batchDescription, setBatchDescription] = useState("Hasil Produksi Dapur (Scan QR)");
+  const [batchDraftProductId, setBatchDraftProductId] = useState("");
+  const [batchDraftQty, setBatchDraftQty] = useState<number>(1);
+  const [batchItems, setBatchItems] = useState<{ productId: string; quantity: number }[]>([]);
+  const [isSavingBatch, setIsSavingBatch] = useState(false);
 
   const activeCategories = useMemo(() => {
     return Array.from(
@@ -74,6 +82,62 @@ export default function GlobalStockPage() {
     }
   };
 
+  const handleScanBarcode = (code: string) => {
+    const normalized = code.trim().toUpperCase();
+    const matched = products.find(
+      p => (p.barcode || "").trim().toUpperCase() === normalized
+    );
+    if (!matched) {
+      showError("Kode Tidak Ditemukan", `Produk dengan kode "${normalized}" tidak ditemukan.`);
+      return;
+    }
+    setBatchDraftProductId(matched.id);
+    setBatchDraftQty(1);
+    setIsScannerOpen(false);
+    setIsBatchModalOpen(true);
+  };
+
+  const handleAddBatchItem = () => {
+    if (!batchDraftProductId || batchDraftQty <= 0) return;
+    setBatchItems(prev => {
+      const existing = prev.find(i => i.productId === batchDraftProductId);
+      if (existing) {
+        return prev.map(i =>
+          i.productId === batchDraftProductId
+            ? { ...i, quantity: i.quantity + batchDraftQty }
+            : i
+        );
+      }
+      return [...prev, { productId: batchDraftProductId, quantity: batchDraftQty }];
+    });
+    setBatchDraftProductId("");
+    setBatchDraftQty(1);
+  };
+
+  const handleSaveBatch = async () => {
+    if (batchItems.length === 0) return;
+    setIsSavingBatch(true);
+    try {
+      const dateStr = format(new Date(), "yyyy-MM-dd");
+      for (const item of batchItems) {
+        await addGlobalStockLog({
+          date: dateStr,
+          productId: item.productId,
+          type: "in",
+          quantity: item.quantity,
+          description: batchDescription || "Hasil Produksi Dapur (Scan QR)"
+        });
+      }
+      showSuccess("Batch Tersimpan!", `${batchItems.length} produk berhasil ditambahkan ke Gudang Pusat.`);
+      setBatchItems([]);
+      setIsBatchModalOpen(false);
+    } catch (err: any) {
+      showError("Gagal Menyimpan Batch", err.message);
+    } finally {
+      setIsSavingBatch(false);
+    }
+  };
+
   return (
     <div className="p-6 max-w-6xl mx-auto space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
@@ -83,15 +147,27 @@ export default function GlobalStockPage() {
           </h2>
           <p className="text-gray-500 font-medium mt-1">Stok Siap Jual per Hari Ini: <span className="font-bold text-gray-800">{todayStr}</span></p>
         </div>
-        <button 
-          onClick={() => {
-            setIsAddModalOpen(true);
-            setSelectedCategory("");
-          }}
-          className="bg-primary hover:bg-primary/90 text-white px-6 py-3 rounded-xl font-bold shadow-md shadow-primary/20 flex items-center gap-2 transition-transform active:scale-95"
-        >
-          <Plus size={20} /> Tambah Produksi Dapur
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setIsBatchModalOpen(true);
+              setIsScannerOpen(true);
+            }}
+            className="bg-gray-800 hover:bg-gray-900 text-white px-5 py-3 rounded-xl font-bold shadow-sm flex items-center gap-2 transition-transform active:scale-95 text-sm"
+          >
+            <Camera size={18} /> Scan QR (Batch)
+          </button>
+          <button 
+            onClick={() => {
+              setIsAddModalOpen(true);
+              setSelectedCategory("");
+            }}
+            className="bg-primary hover:bg-primary/90 text-white px-6 py-3 rounded-xl font-bold shadow-md shadow-primary/20 flex items-center gap-2 transition-transform active:scale-95 text-sm"
+          >
+            <Plus size={20} /> Tambah Produksi Dapur
+          </button>
+        </div>
       </div>
 
       {/* Tabs */}
@@ -133,7 +209,12 @@ export default function GlobalStockPage() {
                           </div>
                           <div>
                             <p className="font-bold text-gray-800">{product.name}</p>
-                            <p className="text-xs text-gray-400">{product.description.substring(0, 40)}...</p>
+                            <div className="flex items-center gap-2 mt-0.5">
+                              {product.barcode && (
+                                <span className="text-[10px] font-mono font-bold text-primary bg-primary/10 px-1.5 py-0.5 rounded">{product.barcode}</span>
+                              )}
+                              <p className="text-xs text-gray-400 truncate max-w-[200px]">{product.description}</p>
+                            </div>
                           </div>
                         </div>
                       </td>
@@ -275,6 +356,132 @@ export default function GlobalStockPage() {
           </div>
         </div>
       )}
+
+      {/* Batch QR Scan Modal */}
+      {isBatchModalOpen && (
+        <div className="fixed inset-0 bg-gray-900/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200 flex flex-col max-h-[90vh]">
+            <div className="px-6 py-4 border-b border-gray-100 bg-gray-50/50 flex items-center justify-between">
+              <h3 className="font-bold text-gray-800 text-lg flex items-center gap-2">
+                <QrCode size={20} className="text-primary" /> Tambah Produksi Batch (Scan QR)
+              </h3>
+              <button type="button" onClick={() => setIsBatchModalOpen(false)} className="text-gray-400 hover:text-red-500 p-1 rounded-lg">
+                <X size={20} />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 overflow-y-auto">
+              <div className="flex gap-2">
+                <select
+                  value={batchDraftProductId}
+                  onChange={e => setBatchDraftProductId(e.target.value)}
+                  className="flex-1 px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-primary/50"
+                >
+                  <option value="">-- Pilih / Scan Produk --</option>
+                  {products.map(p => (
+                    <option key={p.id} value={p.id}>
+                      {p.barcode ? `[${p.barcode}] ` : ""}{p.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setIsScannerOpen(true)}
+                  className="px-3.5 py-2.5 bg-gray-800 hover:bg-gray-900 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0"
+                >
+                  <Camera size={16} /> Scan
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  min="1"
+                  value={batchDraftQty === 0 ? "" : batchDraftQty}
+                  onChange={e => setBatchDraftQty(e.target.value === "" ? 0 : parseInt(e.target.value, 10) || 0)}
+                  placeholder="Qty (pcs)"
+                  className="w-28 px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold text-center outline-none focus:ring-2 focus:ring-primary/50"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddBatchItem}
+                  disabled={!batchDraftProductId || batchDraftQty <= 0}
+                  className="flex-1 py-2.5 bg-primary/10 hover:bg-primary/20 text-primary rounded-xl text-sm font-bold disabled:opacity-40 transition-colors"
+                >
+                  + Tambah ke Daftar
+                </button>
+              </div>
+
+              <input
+                type="text"
+                value={batchDescription}
+                onChange={e => setBatchDescription(e.target.value)}
+                placeholder="Keterangan batch..."
+                className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-primary/50"
+              />
+
+              <div className="border border-gray-100 rounded-2xl overflow-hidden">
+                <div className="bg-gray-50 px-4 py-2 text-[11px] font-bold text-gray-500 uppercase flex justify-between">
+                  <span>Daftar Produk Masuk</span>
+                  <span>{batchItems.length} Produk</span>
+                </div>
+                <div className="divide-y divide-gray-50 max-h-48 overflow-y-auto">
+                  {batchItems.length > 0 ? batchItems.map(item => {
+                    const p = products.find(prod => prod.id === item.productId);
+                    return (
+                      <div key={item.productId} className="px-4 py-2.5 flex items-center justify-between text-sm">
+                        <div>
+                          <p className="font-bold text-gray-800">{p?.name}</p>
+                          <p className="text-[11px] font-mono text-gray-400">{p?.barcode}</p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="font-black text-green-600">+{item.quantity} pcs</span>
+                          <button
+                            type="button"
+                            onClick={() => setBatchItems(prev => prev.filter(i => i.productId !== item.productId))}
+                            className="text-gray-400 hover:text-red-500"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }) : (
+                    <div className="p-6 text-center text-xs text-gray-400 italic">
+                      Belum ada produk. Scan QR atau pilih produk lalu tambah ke daftar.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="p-4 border-t border-gray-100 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setIsBatchModalOpen(false)}
+                className="flex-1 py-3 text-gray-500 font-bold hover:bg-gray-100 rounded-xl"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveBatch}
+                disabled={batchItems.length === 0 || isSavingBatch}
+                className="flex-1 py-3 bg-primary hover:bg-primary/90 text-white font-bold rounded-xl shadow-md disabled:opacity-50"
+              >
+                {isSavingBatch ? "Menyimpan..." : `Simpan Semua (${batchItems.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* QR Camera Scanner Modal */}
+      <QrScannerModal
+        isOpen={isScannerOpen}
+        onClose={() => setIsScannerOpen(false)}
+        onScan={handleScanBarcode}
+        title="Scan QR Produk Jadi"
+        hint="Arahkan kamera ke stiker QR Produk (PRD-xxx)"
+      />
     </div>
   );
 }

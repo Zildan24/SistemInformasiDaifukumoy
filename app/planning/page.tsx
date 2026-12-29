@@ -109,28 +109,14 @@ export default function PlanningPage() {
       products.forEach(p => {
         let totalAvg = 0;
         let totalRec = 0;
-        
-        // Hanya hitung rekomendasi dari kanal Stand
-        const standChannels = activeChannels.filter(c => c.name.toLowerCase() === "stand");
-        
-        standChannels.forEach(c => {
-          if (c.hasSubLocation) {
-            const locs = locations.filter(l => l.channelId === c.id && l.status === "active");
-            locs.forEach(loc => {
-              const pred = calculateRecommendation(p.id, c.name, loc.name);
-              const savedPlan = productionPlans.find(
-                pl =>
-                  pl.target_date === tomorrowStr &&
-                  pl.product_id?.toString() === p.id.toString() &&
-                  pl.channel_id?.toString() === c.id.toString() &&
-                  pl.location_id?.toString() === loc.id.toString() &&
-                  pl.is_finalized
-              );
-              totalAvg += pred.average;
-              totalRec += savedPlan ? Number(savedPlan.target_production_qty) : pred.recommendation;
-            });
-          } else {
-            const pred = calculateRecommendation(p.id, c.name);
+        let hasResellerChannel = false;
+
+        activeChannels.forEach(c => {
+          const isStand = c.name.toLowerCase() === "stand";
+          const isReseller = c.name.toLowerCase() === "reseller";
+
+          if (isReseller) {
+            hasResellerChannel = true;
             const savedPlan = productionPlans.find(
               pl =>
                 pl.target_date === tomorrowStr &&
@@ -139,14 +125,52 @@ export default function PlanningPage() {
                 !pl.location_id &&
                 pl.is_finalized
             );
-            totalAvg += pred.average;
-            totalRec += savedPlan ? Number(savedPlan.target_production_qty) : pred.recommendation;
+            totalRec += savedPlan ? Number(savedPlan.target_production_qty) : (resellerTargets[p.id] || 0);
+            return;
+          }
+
+          if (c.hasSubLocation) {
+            const locs = locations.filter(l => l.channelId === c.id && l.status === "active");
+            locs.forEach(loc => {
+              const savedPlan = productionPlans.find(
+                pl =>
+                  pl.target_date === tomorrowStr &&
+                  pl.product_id?.toString() === p.id.toString() &&
+                  pl.channel_id?.toString() === c.id.toString() &&
+                  pl.location_id?.toString() === loc.id.toString() &&
+                  pl.is_finalized
+              );
+              if (isStand) {
+                const pred = calculateRecommendation(p.id, c.name, loc.name);
+                totalAvg += pred.average;
+                totalRec += savedPlan ? Number(savedPlan.target_production_qty) : pred.recommendation;
+              } else {
+                totalRec += savedPlan ? Number(savedPlan.target_production_qty) : 0;
+              }
+            });
+          } else {
+            const savedPlan = productionPlans.find(
+              pl =>
+                pl.target_date === tomorrowStr &&
+                pl.product_id?.toString() === p.id.toString() &&
+                pl.channel_id?.toString() === c.id.toString() &&
+                !pl.location_id &&
+                pl.is_finalized
+            );
+            if (isStand) {
+              const pred = calculateRecommendation(p.id, c.name);
+              totalAvg += pred.average;
+              totalRec += savedPlan ? Number(savedPlan.target_production_qty) : pred.recommendation;
+            } else {
+              totalRec += savedPlan ? Number(savedPlan.target_production_qty) : 0;
+            }
           }
         });
 
-        // Tambahkan target reseller ke Total Target Produksi
-        const resellerQty = resellerTargets[p.id] || 0;
-        totalRec += resellerQty;
+        // Tambahkan target reseller ke Total Target Produksi jika tidak ada kanal Reseller aktif
+        if (!hasResellerChannel) {
+          totalRec += resellerTargets[p.id] || 0;
+        }
 
         results[p.id] = { average: totalAvg, recommendation: totalRec, trendPct: 0 };
       });

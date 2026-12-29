@@ -2,20 +2,27 @@
 
 import React, { useState, useMemo, useEffect } from "react";
 import { useData } from "../context/DataContext";
-import { PlusCircle, MinusCircle, Wallet, History } from "lucide-react";
-import { startOfMonth, isAfter, isSameDay, eachDayOfInterval, startOfDay, endOfDay, format as formatDate } from "date-fns";
+import { PlusCircle, MinusCircle, Wallet, History, Download, Filter, ChevronLeft, ChevronRight } from "lucide-react";
+import { startOfMonth, isSameDay, eachDayOfInterval, startOfDay, endOfDay, format as formatDate } from "date-fns";
 import Slider from 'rc-slider';
 import 'rc-slider/assets/index.css';
-import { Filter, ChevronLeft, ChevronRight } from "lucide-react";
 
 const DEFAULT_EXPENSE_CATEGORIES = [
   "Operasional",
   "Gaji / Honor",
   "Bahan Baku",
   "Sewa Tempat",
+  "Pengeluaran Pribadi",
 ];
 const CUSTOM_CATEGORIES_STORAGE_KEY = "daifukumoy_custom_expense_categories";
 const CUSTOM_CATEGORY_OPTION = "__custom__";
+const UMUM_PUSAT_VALUE = "__umum__";
+const UMUM_PUSAT_LABEL = "Umum / Pusat";
+
+const getDisplayLocation = (location?: string) => {
+  const trimmed = (location || "").trim();
+  return trimmed ? trimmed : UMUM_PUSAT_LABEL;
+};
 
 export default function KeuanganPage() {
   const { transactions, addTransaction, channels, locations } = useData();
@@ -24,7 +31,7 @@ export default function KeuanganPage() {
   const [isCustomCategory, setIsCustomCategory] = useState(false);
   const [customCategoryInput, setCustomCategoryInput] = useState("");
   const [customCategories, setCustomCategories] = useState<string[]>([]);
-  const [selectedLocationId, setSelectedLocationId] = useState("");
+  const [selectedChannelLoc, setSelectedChannelLoc] = useState("");
   const [description, setDescription] = useState("");
   const [type] = useState<"expense">("expense");
 
@@ -67,9 +74,40 @@ export default function KeuanganPage() {
   // --- Filtering States ---
   const [typeFilter, setTypeFilter] = useState<"all" | "income" | "expense">("all");
   const [channelFilter, setChannelFilter] = useState("all");
+  const [categoryFilter, setCategoryFilter] = useState("all");
   const [timeFilter, setTimeFilter] = useState<"today" | "7days" | "month" | "all" | "custom">("all");
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
+
+  const filterCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    const addUnique = (raw?: string) => {
+      const trimmed = (raw || "").trim();
+      if (!trimmed) return;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(trimmed);
+      }
+    };
+
+    expenseCategories.forEach(addUnique);
+    if (typeFilter === "all") {
+      transactions.forEach(t => addUnique(t.category));
+    }
+    return result;
+  }, [expenseCategories, transactions, typeFilter]);
+
+  const channelSelectGroups = useMemo(() => {
+    const activeChannels = channels.filter(c => c.status !== "inactive");
+    return activeChannels.map(ch => {
+      const subLocs = ch.hasSubLocation
+        ? locations.filter(l => l.channelId === ch.id && l.status !== "inactive")
+        : [];
+      return { channel: ch, subLocs };
+    });
+  }, [channels, locations]);
 
   // Date Range Slider Setup (Jan - Dec 2026)
   const allDates = useMemo(() => {
@@ -86,16 +124,12 @@ export default function KeuanganPage() {
 
   const [sliderRange, setSliderRange] = useState<[number, number]>([0, allDates.length - 1]);
 
-  const selectedChannel = channels.find(c => c.name === category);
-  const activeLocations = locations.filter(l => l.channelId === selectedChannel?.id && l.status === "active");
-
   // Handle Quick Filter Sync with Slider
   const handleTimeFilter = (type: "today" | "7days" | "month" | "all") => {
     setTimeFilter(type);
     setCurrentPage(1);
     const today = startOfDay(new Date());
     let startIdx = 0;
-    const endIdx = initialTodayIdx;
 
     if (type === "today") {
       startIdx = initialTodayIdx;
@@ -117,16 +151,38 @@ export default function KeuanganPage() {
     const finalCategory = (isCustomCategory ? customCategoryInput : category).trim();
     if (!amount || !finalCategory) return;
 
-    const matchedChannel = channels.find(c => c.name === finalCategory);
-    const locationName = matchedChannel?.hasSubLocation 
-      ? (locations.find(l => l.id === selectedLocationId)?.name || "")
-      : finalCategory;
+    let locationId: string | undefined = undefined;
+    let locationName = UMUM_PUSAT_LABEL;
+
+    if (selectedChannelLoc.startsWith("loc:")) {
+      const locId = selectedChannelLoc.slice(4);
+      const loc = locations.find(l => l.id === locId);
+      if (loc) {
+        locationId = loc.id;
+        locationName = loc.name;
+      }
+    } else if (selectedChannelLoc.startsWith("ch:")) {
+      const chId = selectedChannelLoc.slice(3);
+      const ch = channels.find(c => c.id === chId);
+      if (ch) {
+        const matchedLoc = locations.find(
+          l => l.name.toLowerCase() === ch.name.toLowerCase()
+        );
+        if (matchedLoc) {
+          locationId = matchedLoc.id;
+          locationName = matchedLoc.name;
+        } else {
+          locationName = ch.name;
+        }
+      }
+    }
 
     await addTransaction({
       type,
-      amount: parseInt(amount),
+      amount: parseInt(amount, 10),
       category: finalCategory,
       description,
+      locationId,
       location: locationName,
       date: new Date().toISOString()
     });
@@ -146,13 +202,32 @@ export default function KeuanganPage() {
     setCategory("");
     setCustomCategoryInput("");
     setIsCustomCategory(false);
-    setSelectedLocationId("");
+    setSelectedChannelLoc("");
     setDescription("");
   };
 
   const formatCurrency = (val: number) => {
     return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(val);
   };
+
+  const channelFilterLabel = useMemo(() => {
+    if (channelFilter === "all") return "Semua Kanal";
+    if (channelFilter === UMUM_PUSAT_VALUE) return UMUM_PUSAT_LABEL;
+    if (channelFilter.startsWith("loc:")) {
+      const loc = locations.find(l => l.id === channelFilter.slice(4));
+      return loc ? loc.name : "Lokasi";
+    }
+    if (channelFilter.startsWith("ch:")) {
+      const ch = channels.find(c => c.id === channelFilter.slice(3));
+      return ch ? ch.name : "Kanal";
+    }
+    return channelFilter;
+  }, [channelFilter, channels, locations]);
+
+  const categoryFilterLabel = useMemo(() => {
+    if (typeFilter === "income" || categoryFilter === "all") return "Semua Kategori";
+    return categoryFilter;
+  }, [categoryFilter, typeFilter]);
 
   // --- Filter Logic ---
   const filteredTransactions = useMemo(() => {
@@ -163,10 +238,40 @@ export default function KeuanganPage() {
       const d = new Date(t.date);
       const dateMatch = d >= startDate && d <= endDate;
       const typeMatch = typeFilter === "all" || t.type === typeFilter;
-      const channelMatch = channelFilter === "all" || t.location?.includes(channelFilter);
-      return dateMatch && typeMatch && channelMatch;
+
+      let channelMatch = true;
+      if (channelFilter === UMUM_PUSAT_VALUE) {
+        const displayLoc = getDisplayLocation(t.location).toLowerCase();
+        channelMatch = !t.location || displayLoc === UMUM_PUSAT_LABEL.toLowerCase() || displayLoc === "umum/pusat";
+      } else if (channelFilter.startsWith("loc:")) {
+        const locId = channelFilter.slice(4);
+        const loc = locations.find(l => l.id === locId);
+        channelMatch =
+          t.locationId === locId ||
+          (!!loc && (t.location || "").toLowerCase() === loc.name.toLowerCase());
+      } else if (channelFilter.startsWith("ch:")) {
+        const chId = channelFilter.slice(3);
+        const ch = channels.find(c => c.id === chId);
+        if (ch) {
+          const subLocs = locations.filter(l => l.channelId === ch.id);
+          const locText = (t.location || "").toLowerCase();
+          channelMatch =
+            locText === ch.name.toLowerCase() ||
+            locText.includes(ch.name.toLowerCase()) ||
+            subLocs.some(sl => t.locationId === sl.id || locText === sl.name.toLowerCase());
+        }
+      } else if (channelFilter !== "all") {
+        channelMatch = (t.location || "").toLowerCase().includes(channelFilter.toLowerCase());
+      }
+
+      const categoryMatch =
+        typeFilter === "income" ||
+        categoryFilter === "all" ||
+        (t.category || "").trim().toLowerCase() === categoryFilter.trim().toLowerCase();
+
+      return dateMatch && typeMatch && channelMatch && categoryMatch;
     }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [transactions, typeFilter, channelFilter, sliderRange, allDates]);
+  }, [transactions, typeFilter, channelFilter, categoryFilter, sliderRange, allDates, channels, locations]);
 
   // Summary based on filtered data
   const totalIncome = filteredTransactions.filter(t => t.type === "income").reduce((acc, curr) => acc + curr.amount, 0);
@@ -177,12 +282,36 @@ export default function KeuanganPage() {
   const totalPages = Math.ceil(filteredTransactions.length / itemsPerPage);
   const paginatedData = filteredTransactions.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
+  const handleExportCSV = () => {
+    const header = ["Tanggal", "Jenis", "Kategori", "Kanal / Lokasi", "Keterangan", "Nominal"];
+    const rows = filteredTransactions.map(t => [
+      formatDate(new Date(t.date), "yyyy-MM-dd"),
+      t.type === "income" ? "Pemasukan" : "Pengeluaran",
+      t.category || "",
+      getDisplayLocation(t.location),
+      (t.description || "").replace(/\r?\n/g, " "),
+      t.type === "income" ? t.amount : -t.amount
+    ]);
+    const escapeCell = (cell: string | number) => `"${String(cell).replace(/"/g, '""')}"`;
+    const csv = [header, ...rows].map(row => row.map(escapeCell).join(",")).join("\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `riwayat-transaksi-${formatDate(new Date(), "yyyy-MM-dd")}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500 pb-12 leading-relaxed font-quicksand">
       
-      {/* 2. Advanced Filter Header */}
-      <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 space-y-6">
-        <div className="flex flex-col xl:flex-row items-center gap-8">
+      {/* 1. Unified Advanced Filter Header (2 Rows) */}
+      <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 space-y-5">
+        {/* Baris 1: Filter Waktu */}
+        <div className="flex flex-col xl:flex-row items-stretch xl:items-center gap-6">
           <div className="flex items-center gap-2 text-slate-700 font-bold uppercase text-[11px] tracking-widest shrink-0">
             <Filter size={18} className="text-[#FF65C5]"/> Filter Lanjutan
           </div>
@@ -206,35 +335,80 @@ export default function KeuanganPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 shrink-0">
-            {/* Type Filter */}
-            <div className="flex bg-slate-50 p-1 rounded-2xl border border-slate-100">
-                  <button onClick={() => { setTypeFilter("all"); setCurrentPage(1); }} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${typeFilter === "all" ? "bg-white text-primary shadow-sm" : "text-slate-600"}`}>Semua</button>
-                  <button onClick={() => { setTypeFilter("income"); setCurrentPage(1); }} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${typeFilter === "income" ? "bg-white text-emerald-500 shadow-sm" : "text-slate-600"}`}>Pemasukan</button>
-                  <button onClick={() => { setTypeFilter("expense"); setCurrentPage(1); }} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${typeFilter === "expense" ? "bg-white text-red-500 shadow-sm" : "text-slate-600"}`}>Pengeluaran</button>
-            </div>
+          {/* Quick Time Filter */}
+          <div className="flex bg-slate-50 p-1 rounded-2xl border border-slate-100 shrink-0 self-start xl:self-center">
+            <button onClick={() => handleTimeFilter("today")} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${timeFilter === "today" ? "bg-white text-primary shadow-sm" : "text-slate-600"}`}>Hari Ini</button>
+            <button onClick={() => handleTimeFilter("7days")} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${timeFilter === "7days" ? "bg-white text-primary shadow-sm" : "text-slate-600"}`}>7 Hari</button>
+            <button onClick={() => handleTimeFilter("month")} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${timeFilter === "month" ? "bg-white text-primary shadow-sm" : "text-slate-600"}`}>Bulan Ini</button>
+            <button onClick={() => handleTimeFilter("all")} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${timeFilter === "all" ? "bg-white text-primary shadow-sm" : "text-slate-600"}`}>Semua</button>
+          </div>
+        </div>
 
-            {/* Quick Time Filter */}
-            <div className="flex bg-slate-50 p-1 rounded-2xl border border-slate-100">
-              <button onClick={() => handleTimeFilter("today")} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${timeFilter === "today" ? "bg-white text-primary shadow-sm" : "text-slate-600"}`}>Hari Ini</button>
-              <button onClick={() => handleTimeFilter("7days")} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${timeFilter === "7days" ? "bg-white text-primary shadow-sm" : "text-slate-600"}`}>7 Hari</button>
-              <button onClick={() => handleTimeFilter("month")} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${timeFilter === "month" ? "bg-white text-primary shadow-sm" : "text-slate-600"}`}>Bulan Ini</button>
-              <button onClick={() => handleTimeFilter("all")} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${timeFilter === "all" ? "bg-white text-primary shadow-sm" : "text-slate-600"}`}>Semua</button>
-            </div>
+        {/* Divider */}
+        <div className="border-t border-slate-100" />
+
+        {/* Baris 2: Filter Jenis, Kanal, & Kategori */}
+        <div className="flex flex-col md:flex-row md:items-center gap-4">
+          {/* Type Filter Segmented Control */}
+          <div className="flex bg-slate-50 p-1 rounded-2xl border border-slate-100 w-fit shrink-0">
+            <button onClick={() => { setTypeFilter("all"); setCurrentPage(1); }} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${typeFilter === "all" ? "bg-white text-primary shadow-sm" : "text-slate-600"}`}>Semua</button>
+            <button onClick={() => { setTypeFilter("income"); setCategoryFilter("all"); setCurrentPage(1); }} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${typeFilter === "income" ? "bg-white text-emerald-500 shadow-sm" : "text-slate-600"}`}>Pemasukan</button>
+            <button onClick={() => { setTypeFilter("expense"); setCurrentPage(1); }} className={`px-4 py-2 rounded-xl text-[10px] font-medium uppercase transition-all ${typeFilter === "expense" ? "bg-white text-red-500 shadow-sm" : "text-slate-600"}`}>Pengeluaran</button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
+            {/* Dropdown Kanal */}
+            <select
+              value={channelFilter}
+              onChange={(e) => { setChannelFilter(e.target.value); setCurrentPage(1); }}
+              className="flex-1 sm:max-w-[240px] text-xs font-bold text-slate-700 bg-slate-50 border border-slate-100 px-4 py-2.5 rounded-2xl outline-none focus:bg-white focus:ring-4 focus:ring-primary/5 focus:border-primary transition-all"
+            >
+              <option value="all">Semua Kanal</option>
+              <option value={UMUM_PUSAT_VALUE}>{UMUM_PUSAT_LABEL}</option>
+              {channelSelectGroups.map(({ channel, subLocs }) =>
+                subLocs.length > 0 ? (
+                  <optgroup key={channel.id} label={channel.name}>
+                    <option value={`ch:${channel.id}`}>Semua {channel.name}</option>
+                    {subLocs.map(loc => (
+                      <option key={loc.id} value={`loc:${loc.id}`}>{loc.name}</option>
+                    ))}
+                  </optgroup>
+                ) : (
+                  <option key={channel.id} value={`ch:${channel.id}`}>{channel.name}</option>
+                )
+              )}
+            </select>
+
+            {/* Dropdown Kategori */}
+            <select
+              value={typeFilter === "income" ? "all" : categoryFilter}
+              onChange={(e) => { setCategoryFilter(e.target.value); setCurrentPage(1); }}
+              disabled={typeFilter === "income"}
+              className={`flex-1 sm:max-w-[240px] text-xs font-bold border border-slate-100 px-4 py-2.5 rounded-2xl outline-none transition-all ${
+                typeFilter === "income"
+                  ? "bg-slate-50 text-slate-400 opacity-60 cursor-not-allowed"
+                  : "bg-slate-50 text-slate-700 focus:bg-white focus:ring-4 focus:ring-primary/5 focus:border-primary"
+              }`}
+            >
+              <option value="all">Semua Kategori</option>
+              {filterCategories.map(cat => (
+                <option key={cat} value={cat}>{cat}</option>
+              ))}
+            </select>
           </div>
         </div>
       </div>
 
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      {/* 2. Summary Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         {/* Total Pemasukan Card */}
         <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex items-center gap-4">
           <div className="p-4 rounded-2xl bg-emerald-50 text-emerald-500 shrink-0">
             <PlusCircle size={24} />
           </div>
-          <div>
+          <div className="min-w-0">
             <p className="text-[11px] font-bold text-slate-400 uppercase tracking-widest">Total Pemasukan</p>
-            <p className="text-xl font-bold text-slate-800 mt-0.5">
+            <p className="text-xl font-bold text-slate-800 mt-0.5 truncate">
               {typeFilter === "expense" ? "-" : formatCurrency(totalIncome)}
             </p>
           </div>
@@ -245,17 +419,33 @@ export default function KeuanganPage() {
           <div className="p-4 rounded-2xl bg-red-50 text-red-500 shrink-0">
             <MinusCircle size={24} />
           </div>
-          <div>
+          <div className="min-w-0">
             <p className="text-[11px] font-bold text-slate-400 uppercase tracking-widest">Total Pengeluaran</p>
-            <p className="text-xl font-bold text-slate-800 mt-0.5">
+            <p className="text-xl font-bold text-slate-800 mt-0.5 truncate">
               {typeFilter === "income" ? "-" : formatCurrency(totalExpense)}
+            </p>
+            <p className="text-[11px] text-slate-400 font-medium mt-1 truncate">
+              Filter: {channelFilterLabel} • {categoryFilterLabel}
+            </p>
+          </div>
+        </div>
+
+        {/* Selisih / Laba Bersih Card */}
+        <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex items-center gap-4">
+          <div className="p-4 rounded-2xl bg-primary/10 text-primary shrink-0">
+            <Wallet size={24} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-widest">Selisih / Laba Bersih</p>
+            <p className={`text-xl font-bold mt-0.5 truncate ${activeBalance >= 0 ? "text-emerald-600" : "text-red-500"}`}>
+              {formatCurrency(activeBalance)}
             </p>
           </div>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Input Form */}
+        {/* 3. Input Form */}
         <div className="lg:col-span-1 bg-white p-8 rounded-3xl shadow-sm border border-slate-100 h-fit leading-relaxed">
           <h3 className="text-lg font-bold text-slate-800 mb-6 flex items-center gap-2">
             Input Pengeluaran Operasional
@@ -269,6 +459,7 @@ export default function KeuanganPage() {
                 placeholder="0" value={amount} onChange={(e) => setAmount(e.target.value)} required
               />
             </div>
+
             <div>
               <div className="flex items-center justify-between mb-1.5 ml-1">
                 <label className="block text-[11px] font-medium text-slate-400 uppercase tracking-widest">Kategori</label>
@@ -298,7 +489,6 @@ export default function KeuanganPage() {
                     setCustomCategoryInput("");
                     setCategory(val);
                   }
-                  setSelectedLocationId("");
                 }}
                 required={!isCustomCategory}
               >
@@ -321,6 +511,29 @@ export default function KeuanganPage() {
               )}
             </div>
 
+            <div>
+              <label className="block text-[11px] font-medium text-slate-400 uppercase tracking-widest mb-1.5 ml-1">
+                Kanal / Lokasi <span className="normal-case text-slate-300">(Opsional)</span>
+              </label>
+              <select
+                className="w-full px-5 py-3.5 bg-slate-50 border border-slate-100 rounded-2xl focus:bg-white focus:ring-4 focus:ring-primary/5 focus:border-primary outline-none transition-all font-medium text-slate-600"
+                value={selectedChannelLoc}
+                onChange={(e) => setSelectedChannelLoc(e.target.value)}
+              >
+                <option value="">-- {UMUM_PUSAT_LABEL} --</option>
+                {channelSelectGroups.map(({ channel, subLocs }) =>
+                  subLocs.length > 0 ? (
+                    <optgroup key={channel.id} label={channel.name}>
+                      {subLocs.map(loc => (
+                        <option key={loc.id} value={`loc:${loc.id}`}>{loc.name}</option>
+                      ))}
+                    </optgroup>
+                  ) : (
+                    <option key={channel.id} value={`ch:${channel.id}`}>{channel.name}</option>
+                  )
+                )}
+              </select>
+            </div>
 
             <div>
               <label className="block text-[11px] font-medium text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Keterangan</label>
@@ -331,14 +544,14 @@ export default function KeuanganPage() {
             </div>
             <button 
               type="submit" 
-              className={`w-full py-4 rounded-2xl font-bold text-white uppercase tracking-widest transition-all transform hover:scale-[1.02] shadow-xl bg-red-500 shadow-red-500/20`}
+              className="w-full py-4 rounded-2xl font-bold text-white uppercase tracking-widest transition-all transform hover:scale-[1.02] shadow-xl bg-red-500 shadow-red-500/20"
             >
               Simpan Pengeluaran
             </button>
           </form>
         </div>
 
-        {/* 3. Transaction History Table */}
+        {/* 4. Transaction History Table */}
         <div className="lg:col-span-2 bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden flex flex-col leading-relaxed">
           <div className="p-6 border-b border-slate-50 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
             <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2 uppercase tracking-tight">
@@ -347,16 +560,17 @@ export default function KeuanganPage() {
             </h3>
             
             <div className="flex items-center gap-3">
-               <select 
-                value={channelFilter} onChange={e => setChannelFilter(e.target.value)}
-                className="text-xs font-bold bg-slate-50 border border-slate-100 px-3 py-1.5 rounded-xl outline-none focus:ring-2 focus:ring-pink-50"
-              >
-                <option value="all">Semua Kanal</option>
-                {channels.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
-              </select>
               <span className="text-[11px] font-medium bg-slate-100 px-3 py-1 rounded-full text-slate-500 uppercase tracking-wide">
                 {filteredTransactions.length} Hasil
               </span>
+              <button
+                type="button"
+                onClick={handleExportCSV}
+                disabled={filteredTransactions.length === 0}
+                className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide bg-slate-50 hover:bg-primary/10 hover:text-primary text-slate-600 border border-slate-200 hover:border-primary/20 px-3 py-1.5 rounded-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Download size={14} /> Export CSV
+              </button>
             </div>
           </div>
           <div className="flex-1 overflow-x-auto">
@@ -378,9 +592,7 @@ export default function KeuanganPage() {
                         <span className={`w-fit px-3 py-0.5 rounded-full text-[9px] font-bold uppercase ${t.type === "income" ? "bg-emerald-50 text-emerald-600 border border-emerald-100" : "bg-red-50 text-red-600 border border-red-100"}`}>
                           {t.category}
                         </span>
-                        {t.location && t.location !== t.category && (
-                          <span className="text-[10px] text-slate-400 font-medium ml-1">@{t.location}</span>
-                        )}
+                        <span className="text-[10px] text-slate-400 font-medium ml-1">@{getDisplayLocation(t.location)}</span>
                       </div>
                     </td>
                     <td className="p-5 text-sm font-normal text-slate-600 group-hover:text-slate-800 transition-colors leading-relaxed">{t.description || "-"}</td>

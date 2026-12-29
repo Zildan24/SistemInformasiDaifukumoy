@@ -44,7 +44,7 @@ body {
   animation: float 3s ease-in-out infinite;
 }
 
-/* Hide scrollbar for Chrome, Safari and Opera */
+/* Hide scrollbar for IE, Edge and Firefox */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -53,4 +53,41 @@ body {
 .no-scrollbar {
   -ms-overflow-style: none;  /* IE and Edge */
   scrollbar-width: none;  /* Firefox */
+}
+
+/* Print Styles for QR Sticker Labels */
+@media print {
+  body.printing-qr-label * {
+    visibility: hidden !important;
+  }
+
+  body.printing-qr-label .qr-print-area,
+  body.printing-qr-label .qr-print-area * {
+    visibility: visible !important;
+  }
+
+  body.printing-qr-label .qr-print-area {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    display: flex !important;
+    align-items: flex-start !important;
+    justify-content: flex-start !important;
+    padding: 4mm !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    z-index: 99999 !important;
+  }
+
+  body.printing-qr-label .qr-sticker-card {
+    width: 50mm !important;
+    padding: 3mm !important;
+    border: 1px dashed #cbd5e1 !important;
+    border-radius: 2mm !important;
+    text-align: center !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    page-break-inside: avoid !important;
+  }
 }

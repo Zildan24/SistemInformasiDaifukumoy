@@ -3,13 +3,15 @@
 import React, { useState } from "react";
 import { useData, Product } from "../context/DataContext";
 import { supabase } from "../../lib/supabaseClient";
-import { Plus, Edit2, Trash2, Box, Image as ImageIcon, X } from "lucide-react";
+import { Plus, Edit2, Trash2, Box, Image as ImageIcon, X, QrCode } from "lucide-react";
+import QrLabelModal from "../components/QrLabelModal";
 
 export default function AdminInventory() {
   const { products, addProduct, updateProduct, deleteProduct, channels, locations } = useData();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [viewingProduct, setViewingProduct] = useState<Product | null>(null);
+  const [qrProduct, setQrProduct] = useState<Product | null>(null);
 
   // Filter States
   const [categoryFilter, setCategoryFilter] = useState("all");
@@ -17,6 +19,7 @@ export default function AdminInventory() {
 
   // Form State
   const [name, setName] = useState("");
+  const [barcode, setBarcode] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("");
   const [imageUrl, setImageUrl] = useState("");
@@ -32,6 +35,7 @@ export default function AdminInventory() {
   const openAddModal = () => {
     setEditingProduct(null);
     setName("");
+    setBarcode("");
     setDescription("");
     setCategory("");
     setImageUrl("");
@@ -46,6 +50,7 @@ export default function AdminInventory() {
     setViewingProduct(null); // Close viewing modal if open
     setEditingProduct(product);
     setName(product.name);
+    setBarcode(product.barcode || "");
     setDescription(product.description);
     setCategory(product.category || "daifuku");
     setImageUrl(product.imageUrl);
@@ -85,6 +90,7 @@ export default function AdminInventory() {
 
     const productData = {
       name,
+      barcode: barcode.trim() ? barcode.trim().toUpperCase() : undefined,
       price: fallbackPrice,
       description,
       imageUrl: finalImageUrl,
@@ -106,7 +112,9 @@ export default function AdminInventory() {
 
   const filteredProducts = products.filter(p => {
     const matchesCat = categoryFilter === "all" || p.category === categoryFilter;
-    const matchesSearch = p.name.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesSearch =
+      p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (p.barcode || "").toLowerCase().includes(searchQuery.toLowerCase());
     return matchesCat && matchesSearch;
   });
 
@@ -189,8 +197,28 @@ export default function AdminInventory() {
               )}
             </div>
             
-            <div className="p-3 text-center">
-              <h3 className="text-sm font-bold text-gray-800 line-clamp-2 leading-tight">{product.name}</h3>
+            <div className="p-3 text-center flex flex-col items-center gap-1.5 flex-1 justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-gray-800 line-clamp-2 leading-tight">{product.name}</h3>
+                {product.barcode && (
+                  <p className="text-[10px] font-mono font-bold text-gray-400 mt-0.5">{product.barcode}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!product.barcode) {
+                    alert("Barcode produk ini belum tersedia. Jalankan SQL migration backfill terlebih dahulu.");
+                    return;
+                  }
+                  setQrProduct(product);
+                }}
+                className="w-full py-1.5 px-2.5 bg-primary/10 hover:bg-primary/20 text-primary rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors"
+                title="Lihat QR Code"
+              >
+                <QrCode size={14} /> QR Code
+              </button>
             </div>
           </div>
         ))}
@@ -226,6 +254,18 @@ export default function AdminInventory() {
                       type="number" value={hpp} onChange={e => setHpp(e.target.value)} required 
                       className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-primary/50 outline-none transition-all text-sm font-medium" 
                       placeholder="Contoh: 20000" 
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-xs font-bold text-gray-500 uppercase ml-1 mb-1 tracking-wider">
+                      Kode Barcode / QR <span className="normal-case text-gray-400 font-medium">(Opsional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={barcode}
+                      onChange={e => setBarcode(e.target.value)}
+                      className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-primary/50 outline-none transition-all text-sm font-mono font-bold uppercase"
+                      placeholder="Kosongkan untuk otomatis (PRD-xxx)"
                     />
                   </div>
                   <div className="col-span-2 flex items-center mt-2">
@@ -369,12 +409,25 @@ export default function AdminInventory() {
               </div>
             </div>
 
-            <div className="p-4 bg-white border-t border-gray-100 flex gap-3 shrink-0">
+            <div className="p-4 bg-white border-t border-gray-100 flex gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!viewingProduct.barcode) {
+                    alert("Barcode produk ini belum tersedia. Jalankan SQL migration backfill terlebih dahulu.");
+                    return;
+                  }
+                  setQrProduct(viewingProduct);
+                }}
+                className="flex-1 flex items-center justify-center gap-2 py-3 bg-primary/10 hover:bg-primary/20 text-primary rounded-xl font-bold transition-colors text-sm"
+              >
+                <QrCode size={18} /> QR Code
+              </button>
               <button 
                 onClick={() => {
                   openEditModal(viewingProduct);
                 }}
-                className="flex-1 flex items-center justify-center gap-2 py-3 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-xl font-bold transition-colors"
+                className="flex-1 flex items-center justify-center gap-2 py-3 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-xl font-bold transition-colors text-sm"
               >
                 <Edit2 size={18} /> Edit
               </button>
@@ -383,7 +436,7 @@ export default function AdminInventory() {
                   deleteProduct(viewingProduct.id);
                   setViewingProduct(null);
                 }}
-                className="flex-1 flex items-center justify-center gap-2 py-3 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl font-bold transition-colors"
+                className="flex-1 flex items-center justify-center gap-2 py-3 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl font-bold transition-colors text-sm"
               >
                 <Trash2 size={18} /> Hapus
               </button>
@@ -391,6 +444,15 @@ export default function AdminInventory() {
           </div>
         </div>
       )}
+
+      {/* QR Label Modal */}
+      <QrLabelModal
+        isOpen={!!qrProduct}
+        onClose={() => setQrProduct(null)}
+        code={qrProduct?.barcode || ""}
+        name={qrProduct?.name || ""}
+        subtitle={qrProduct?.category ? `Produk • ${qrProduct.category}` : "Produk Jadi"}
+      />
     </div>
   );
 }

@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useState, useMemo } from "react";
-import { useData } from "../context/DataContext";
+import { useData, RawMaterial } from "../context/DataContext";
 import { useAuth } from "../context/AuthContext";
-import { Box, Plus, History, ArrowDownToLine, ArrowUpFromLine, AlertCircle, Edit, Trash2 } from "lucide-react";
+import { Box, Plus, History, ArrowDownToLine, ArrowUpFromLine, AlertCircle, Edit, Trash2, QrCode, Camera, X } from "lucide-react";
 import { format } from "date-fns";
 import { showSuccess, confirmAction, showError } from "../utils/alert";
+import QrLabelModal from "../components/QrLabelModal";
+import QrScannerModal from "../components/QrScannerModal";
 
 export default function RawMaterialsPage() {
   const { rawMaterials, rawMaterialLogs, addRawMaterial, updateRawMaterial, deleteRawMaterial, addRawMaterialLog } = useData();
@@ -17,9 +19,18 @@ export default function RawMaterialsPage() {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isMutasiModalOpen, setIsMutasiModalOpen] = useState(false);
+  const [qrMaterial, setQrMaterial] = useState<RawMaterial | null>(null);
+  const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [batchType, setBatchType] = useState<"in" | "out">("in");
+  const [batchDescription, setBatchDescription] = useState("");
+  const [batchDraftMaterialId, setBatchDraftMaterialId] = useState("");
+  const [batchDraftQty, setBatchDraftQty] = useState<number>(1);
+  const [batchItems, setBatchItems] = useState<{ rawMaterialId: string; quantity: number }[]>([]);
+  const [isSavingBatch, setIsSavingBatch] = useState(false);
   
   // Forms
-  const [materialForm, setMaterialForm] = useState({ id: "", name: "", unit: "kg", minStock: 10 });
+  const [materialForm, setMaterialForm] = useState({ id: "", name: "", unit: "kg", minStock: 10, barcode: "" });
   const [mutasiForm, setMutasiForm] = useState({ rawMaterialId: "", type: "in" as "in" | "out", quantity: 1, description: "" });
 
   if (currentUser?.role !== "admin") {
@@ -40,15 +51,26 @@ export default function RawMaterialsPage() {
 
     try {
       if (isEditModalOpen) {
-        await updateRawMaterial(materialForm.id, { name: materialForm.name, unit: materialForm.unit, minStock: materialForm.minStock });
+        await updateRawMaterial(materialForm.id, {
+          name: materialForm.name,
+          unit: materialForm.unit,
+          minStock: materialForm.minStock,
+          barcode: materialForm.barcode.trim() ? materialForm.barcode.trim().toUpperCase() : undefined
+        });
         showSuccess("Tersimpan!", "Bahan baku berhasil diperbarui.");
         setIsEditModalOpen(false);
       } else {
-        await addRawMaterial({ name: materialForm.name, unit: materialForm.unit, minStock: materialForm.minStock, currentStock: 0 });
+        await addRawMaterial({
+          name: materialForm.name,
+          unit: materialForm.unit,
+          minStock: materialForm.minStock,
+          currentStock: 0,
+          barcode: materialForm.barcode.trim() ? materialForm.barcode.trim().toUpperCase() : undefined
+        });
         showSuccess("Ditambahkan!", "Bahan baku baru berhasil ditambahkan.");
         setIsAddModalOpen(false);
       }
-      setMaterialForm({ id: "", name: "", unit: "kg", minStock: 10 });
+      setMaterialForm({ id: "", name: "", unit: "kg", minStock: 10, barcode: "" });
     } catch (err: any) {
       showError("Gagal Menyimpan", err.message);
     }
@@ -67,8 +89,82 @@ export default function RawMaterialsPage() {
   };
 
   const openEdit = (rm: any) => {
-    setMaterialForm(rm);
+    setMaterialForm({
+      id: rm.id,
+      name: rm.name,
+      unit: rm.unit,
+      minStock: rm.minStock,
+      barcode: rm.barcode || ""
+    });
     setIsEditModalOpen(true);
+  };
+
+  const handleScanBarcode = (code: string) => {
+    const normalized = code.trim().toUpperCase();
+    const matched = rawMaterials.find(
+      rm => (rm.barcode || "").trim().toUpperCase() === normalized
+    );
+    if (!matched) {
+      showError("Kode Tidak Ditemukan", `Bahan baku dengan kode "${normalized}" tidak ditemukan.`);
+      return;
+    }
+    setBatchDraftMaterialId(matched.id);
+    setBatchDraftQty(1);
+    setIsScannerOpen(false);
+    setIsBatchModalOpen(true);
+  };
+
+  const handleAddBatchItem = () => {
+    if (!batchDraftMaterialId || batchDraftQty <= 0) return;
+    setBatchItems(prev => {
+      const existing = prev.find(i => i.rawMaterialId === batchDraftMaterialId);
+      if (existing) {
+        return prev.map(i =>
+          i.rawMaterialId === batchDraftMaterialId
+            ? { ...i, quantity: Number((i.quantity + batchDraftQty).toFixed(2)) }
+            : i
+        );
+      }
+      return [...prev, { rawMaterialId: batchDraftMaterialId, quantity: batchDraftQty }];
+    });
+    setBatchDraftMaterialId("");
+    setBatchDraftQty(1);
+  };
+
+  const handleSaveBatch = async () => {
+    if (batchItems.length === 0) return;
+    if (batchType === "out") {
+      for (const item of batchItems) {
+        const stock = currentStocks[item.rawMaterialId] || 0;
+        if (item.quantity > stock) {
+          const rm = rawMaterials.find(r => r.id === item.rawMaterialId);
+          showError("Stok Tidak Cukup!", `${rm?.name} hanya tersedia ${stock} ${rm?.unit}.`);
+          return;
+        }
+      }
+    }
+
+    setIsSavingBatch(true);
+    try {
+      const today = format(new Date(), "yyyy-MM-dd");
+      for (const item of batchItems) {
+        await addRawMaterialLog({
+          date: today,
+          rawMaterialId: item.rawMaterialId,
+          type: batchType,
+          quantity: item.quantity,
+          description: batchDescription || (batchType === "in" ? "Batch Scan Barang Masuk" : "Batch Scan Pemakaian")
+        });
+      }
+      showSuccess("Batch Tersimpan!", `${batchItems.length} item bahan baku berhasil diproses.`);
+      setBatchItems([]);
+      setBatchDescription("");
+      setIsBatchModalOpen(false);
+    } catch (err: any) {
+      showError("Gagal Menyimpan Batch", err.message);
+    } finally {
+      setIsSavingBatch(false);
+    }
   };
 
   // Handler for Mutasi
@@ -108,7 +204,17 @@ export default function RawMaterialsPage() {
           </h2>
           <p className="text-gray-500 font-medium mt-1">Kelola stok inventaris bahan baku dapur.</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setIsBatchModalOpen(true);
+              setIsScannerOpen(true);
+            }}
+            className="bg-gray-800 hover:bg-gray-900 text-white px-4 py-3 rounded-xl font-bold shadow-sm flex items-center gap-2 transition-transform active:scale-95 text-sm"
+          >
+            <Camera size={18} /> Scan QR (Batch)
+          </button>
           <button 
             onClick={() => { setMutasiForm({...mutasiForm, type: "out"}); setIsMutasiModalOpen(true); }}
             className="bg-white hover:bg-red-50 text-red-600 border border-red-200 px-4 py-3 rounded-xl font-bold shadow-sm flex items-center gap-2 transition-transform active:scale-95 text-sm"
@@ -144,7 +250,7 @@ export default function RawMaterialsPage() {
         <div className="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden">
           <div className="p-4 border-b border-gray-100 bg-gray-50/50 flex justify-end">
             <button 
-              onClick={() => { setMaterialForm({ id: "", name: "", unit: "kg", minStock: 10 }); setIsAddModalOpen(true); }}
+              onClick={() => { setMaterialForm({ id: "", name: "", unit: "kg", minStock: 10, barcode: "" }); setIsAddModalOpen(true); }}
               className="bg-gray-800 hover:bg-gray-900 text-white px-4 py-2 rounded-lg font-bold flex items-center gap-2 text-sm shadow-sm"
             >
               <Plus size={16} /> Tambah Item Baru
@@ -168,6 +274,9 @@ export default function RawMaterialsPage() {
                     <tr key={rm.id} className="hover:bg-gray-50/50 transition-colors">
                       <td className="p-4">
                         <p className="font-bold text-gray-800">{rm.name}</p>
+                        {rm.barcode && (
+                          <p className="text-[11px] font-mono font-bold text-gray-400 mt-0.5">{rm.barcode}</p>
+                        )}
                       </td>
                       <td className="p-4 text-center">
                         <span className="text-gray-500 font-medium text-sm">{rm.minStock} {rm.unit}</span>
@@ -181,7 +290,21 @@ export default function RawMaterialsPage() {
                         </div>
                       </td>
                       <td className="p-4">
-                        <div className="flex items-center justify-center gap-2">
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!rm.barcode) {
+                                showError("Barcode Belum Ada", "Jalankan SQL migration backfill terlebih dahulu untuk mengisi kode BBK-xxx.");
+                                return;
+                              }
+                              setQrMaterial(rm);
+                            }}
+                            title="Lihat QR Code"
+                            className="p-2 text-primary hover:bg-primary/10 rounded-lg transition-colors"
+                          >
+                            <QrCode size={16} />
+                          </button>
                           <button onClick={() => openEdit(rm)} className="p-2 text-blue-500 hover:bg-blue-50 rounded-lg transition-colors"><Edit size={16}/></button>
                           <button onClick={() => handleDeleteMaterial(rm.id, rm.name)} className="p-2 text-red-500 hover:bg-red-50 rounded-lg transition-colors"><Trash2 size={16}/></button>
                         </div>
@@ -255,6 +378,18 @@ export default function RawMaterialsPage() {
                 <input 
                   type="text" required value={materialForm.name} onChange={e => setMaterialForm({...materialForm, name: e.target.value})}
                   className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-primary/50 outline-none text-sm font-medium"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Kode Barcode / QR <span className="text-xs font-normal text-gray-400">(Opsional)</span>
+                </label>
+                <input
+                  type="text"
+                  value={materialForm.barcode}
+                  onChange={e => setMaterialForm({ ...materialForm, barcode: e.target.value })}
+                  placeholder="Kosongkan untuk otomatis (BBK-xxx)"
+                  className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-primary/50 outline-none text-sm font-mono font-bold uppercase"
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
@@ -342,6 +477,161 @@ export default function RawMaterialsPage() {
           </div>
         </div>
       )}
+
+      {/* Batch QR Scan Modal */}
+      {isBatchModalOpen && (
+        <div className="fixed inset-0 bg-gray-900/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200 flex flex-col max-h-[90vh]">
+            <div className="px-6 py-4 border-b border-gray-100 bg-gray-50/50 flex items-center justify-between">
+              <h3 className="font-bold text-gray-800 text-lg flex items-center gap-2">
+                <QrCode size={20} className="text-primary" /> Mutasi Batch (Scan QR)
+              </h3>
+              <button type="button" onClick={() => setIsBatchModalOpen(false)} className="text-gray-400 hover:text-red-500 p-1 rounded-lg">
+                <X size={20} />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 overflow-y-auto">
+              <div className="flex bg-gray-100 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setBatchType("in")}
+                  className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${batchType === "in" ? "bg-white text-green-600 shadow-sm" : "text-gray-500"}`}
+                >
+                  Barang Masuk (+)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBatchType("out")}
+                  className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${batchType === "out" ? "bg-white text-red-600 shadow-sm" : "text-gray-500"}`}
+                >
+                  Pemakaian (-)
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <select
+                  value={batchDraftMaterialId}
+                  onChange={e => setBatchDraftMaterialId(e.target.value)}
+                  className="flex-1 px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-primary/50"
+                >
+                  <option value="">-- Pilih / Scan Bahan --</option>
+                  {rawMaterials.map(rm => (
+                    <option key={rm.id} value={rm.id}>
+                      {rm.barcode ? `[${rm.barcode}] ` : ""}{rm.name} ({currentStocks[rm.id] || 0} {rm.unit})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setIsScannerOpen(true)}
+                  className="px-3.5 py-2.5 bg-gray-800 hover:bg-gray-900 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0"
+                >
+                  <Camera size={16} /> Scan
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={batchDraftQty === 0 ? "" : batchDraftQty}
+                  onChange={e => setBatchDraftQty(e.target.value === "" ? 0 : parseFloat(e.target.value) || 0)}
+                  placeholder="Qty"
+                  className="w-28 px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold text-center outline-none focus:ring-2 focus:ring-primary/50"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddBatchItem}
+                  disabled={!batchDraftMaterialId || batchDraftQty <= 0}
+                  className="flex-1 py-2.5 bg-primary/10 hover:bg-primary/20 text-primary rounded-xl text-sm font-bold disabled:opacity-40 transition-colors"
+                >
+                  + Tambah ke Daftar
+                </button>
+              </div>
+
+              <input
+                type="text"
+                value={batchDescription}
+                onChange={e => setBatchDescription(e.target.value)}
+                placeholder="Keterangan batch (opsional)..."
+                className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-primary/50"
+              />
+
+              <div className="border border-gray-100 rounded-2xl overflow-hidden">
+                <div className="bg-gray-50 px-4 py-2 text-[11px] font-bold text-gray-500 uppercase flex justify-between">
+                  <span>Daftar Mutasi</span>
+                  <span>{batchItems.length} Item</span>
+                </div>
+                <div className="divide-y divide-gray-50 max-h-48 overflow-y-auto">
+                  {batchItems.length > 0 ? batchItems.map(item => {
+                    const rm = rawMaterials.find(r => r.id === item.rawMaterialId);
+                    return (
+                      <div key={item.rawMaterialId} className="px-4 py-2.5 flex items-center justify-between text-sm">
+                        <div>
+                          <p className="font-bold text-gray-800">{rm?.name}</p>
+                          <p className="text-[11px] font-mono text-gray-400">{rm?.barcode}</p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className={`font-black ${batchType === "in" ? "text-green-600" : "text-red-600"}`}>
+                            {batchType === "in" ? "+" : "-"}{item.quantity} {rm?.unit}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setBatchItems(prev => prev.filter(i => i.rawMaterialId !== item.rawMaterialId))}
+                            className="text-gray-400 hover:text-red-500"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }) : (
+                    <div className="p-6 text-center text-xs text-gray-400 italic">
+                      Belum ada item. Scan QR atau pilih bahan lalu tambah ke daftar.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="p-4 border-t border-gray-100 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setIsBatchModalOpen(false)}
+                className="flex-1 py-3 text-gray-500 font-bold hover:bg-gray-100 rounded-xl"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveBatch}
+                disabled={batchItems.length === 0 || isSavingBatch}
+                className={`flex-1 py-3 text-white font-bold rounded-xl shadow-md disabled:opacity-50 ${batchType === "in" ? "bg-primary hover:bg-primary/90" : "bg-red-500 hover:bg-red-600"}`}
+              >
+                {isSavingBatch ? "Menyimpan..." : `Simpan Semua (${batchItems.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* QR Label Modal */}
+      <QrLabelModal
+        isOpen={!!qrMaterial}
+        onClose={() => setQrMaterial(null)}
+        code={qrMaterial?.barcode || ""}
+        name={qrMaterial?.name || ""}
+        subtitle={qrMaterial ? `Bahan Baku • ${qrMaterial.unit}` : "Bahan Baku"}
+      />
+
+      {/* QR Camera Scanner Modal */}
+      <QrScannerModal
+        isOpen={isScannerOpen}
+        onClose={() => setIsScannerOpen(false)}
+        onScan={handleScanBarcode}
+        title="Scan QR Bahan Baku"
+        hint="Arahkan kamera ke stiker QR Bahan Baku (BBK-xxx)"
+      />
     </div>
   );
 }
