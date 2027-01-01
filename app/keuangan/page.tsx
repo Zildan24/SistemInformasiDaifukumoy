@@ -6,6 +6,7 @@ import { PlusCircle, MinusCircle, Wallet, History, Download, Filter, ChevronLeft
 import { startOfMonth, isSameDay, eachDayOfInterval, startOfDay, endOfDay, format as formatDate } from "date-fns";
 import Slider from 'rc-slider';
 import 'rc-slider/assets/index.css';
+import { showSuccess, showError } from "../utils/alert";
 
 const DEFAULT_EXPENSE_CATEGORIES = [
   "Operasional",
@@ -33,6 +34,7 @@ export default function KeuanganPage() {
   const [customCategories, setCustomCategories] = useState<string[]>([]);
   const [selectedChannelLoc, setSelectedChannelLoc] = useState("");
   const [description, setDescription] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [type] = useState<"expense">("expense");
 
   useEffect(() => {
@@ -109,11 +111,13 @@ export default function KeuanganPage() {
     });
   }, [channels, locations]);
 
-  // Date Range Slider Setup (Jan - Dec 2026)
+  // Date Range Slider Setup (dinamis: 2026 sampai tahun berjalan)
   const allDates = useMemo(() => {
-    const year = 2026;
-    const start = new Date(year, 0, 1);
-    const end = new Date(year, 11, 31);
+    const currentYear = new Date().getFullYear();
+    const startYear = Math.min(2026, currentYear);
+    const endYear = Math.max(2026, currentYear);
+    const start = new Date(startYear, 0, 1);
+    const end = new Date(endYear, 11, 31);
     return eachDayOfInterval({ start, end });
   }, []);
 
@@ -177,33 +181,42 @@ export default function KeuanganPage() {
       }
     }
 
-    await addTransaction({
-      type,
-      amount: parseInt(amount, 10),
-      category: finalCategory,
-      description,
-      locationId,
-      location: locationName,
-      date: new Date().toISOString()
-    });
+    setIsSubmitting(true);
+    try {
+      await addTransaction({
+        type,
+        amount: parseInt(amount, 10),
+        category: finalCategory,
+        description,
+        locationId,
+        location: locationName,
+        date: new Date().toISOString()
+      });
 
-    const exists = expenseCategories.some(c => c.toLowerCase() === finalCategory.toLowerCase());
-    if (!exists) {
-      const updated = [...customCategories, finalCategory];
-      setCustomCategories(updated);
-      try {
-        localStorage.setItem(CUSTOM_CATEGORIES_STORAGE_KEY, JSON.stringify(updated));
-      } catch {
-        // Ignore storage quota errors
+      const exists = expenseCategories.some(c => c.toLowerCase() === finalCategory.toLowerCase());
+      if (!exists) {
+        const updated = [...customCategories, finalCategory];
+        setCustomCategories(updated);
+        try {
+          localStorage.setItem(CUSTOM_CATEGORIES_STORAGE_KEY, JSON.stringify(updated));
+        } catch {
+          // Ignore storage quota errors
+        }
       }
-    }
 
-    setAmount("");
-    setCategory("");
-    setCustomCategoryInput("");
-    setIsCustomCategory(false);
-    setSelectedChannelLoc("");
-    setDescription("");
+      setAmount("");
+      setCategory("");
+      setCustomCategoryInput("");
+      setIsCustomCategory(false);
+      setSelectedChannelLoc("");
+      setDescription("");
+      setCurrentPage(1);
+      showSuccess("Pengeluaran Disimpan!", `${finalCategory} sebesar ${formatCurrency(parseInt(amount, 10))} berhasil dicatat.`);
+    } catch (err: any) {
+      showError("Gagal Menyimpan Pengeluaran", err?.message || "Terjadi kesalahan saat menyimpan ke database.");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const formatCurrency = (val: number) => {
@@ -236,7 +249,7 @@ export default function KeuanganPage() {
 
     return transactions.filter(t => {
       const d = new Date(t.date);
-      const dateMatch = d >= startDate && d <= endDate;
+      const dateMatch = timeFilter === "all" ? true : (d >= startDate && d <= endDate);
       const typeMatch = typeFilter === "all" || t.type === typeFilter;
 
       let channelMatch = true;
@@ -271,7 +284,7 @@ export default function KeuanganPage() {
 
       return dateMatch && typeMatch && channelMatch && categoryMatch;
     }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [transactions, typeFilter, channelFilter, categoryFilter, sliderRange, allDates, channels, locations]);
+  }, [transactions, typeFilter, channelFilter, categoryFilter, timeFilter, sliderRange, allDates, channels, locations]);
 
   // Summary based on filtered data
   const totalIncome = filteredTransactions.filter(t => t.type === "income").reduce((acc, curr) => acc + curr.amount, 0);
@@ -544,9 +557,10 @@ export default function KeuanganPage() {
             </div>
             <button 
               type="submit" 
-              className="w-full py-4 rounded-2xl font-bold text-white uppercase tracking-widest transition-all transform hover:scale-[1.02] shadow-xl bg-red-500 shadow-red-500/20"
+              disabled={isSubmitting}
+              className="w-full py-4 rounded-2xl font-bold text-white uppercase tracking-widest transition-all transform hover:scale-[1.02] shadow-xl bg-red-500 shadow-red-500/20 disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              Simpan Pengeluaran
+              {isSubmitting ? "Menyimpan..." : "Simpan Pengeluaran"}
             </button>
           </form>
         </div>

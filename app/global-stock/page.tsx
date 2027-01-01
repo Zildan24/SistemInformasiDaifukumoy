@@ -3,13 +3,13 @@
 import React, { useState, useMemo } from "react";
 import { useData } from "../context/DataContext";
 import { useAuth } from "../context/AuthContext";
-import { Package, Plus, History, TrendingUp, TrendingDown, Camera, QrCode, X, Trash2 } from "lucide-react";
+import { Package, Plus, History, TrendingUp, TrendingDown, Camera, QrCode, X, Trash2, Edit } from "lucide-react";
 import { format } from "date-fns";
 import { showSuccess, confirmAction, showError } from "../utils/alert";
 import QrScannerModal from "../components/QrScannerModal";
 
 export default function GlobalStockPage() {
-  const { products, stocks, globalStockLogs, addGlobalStockLog } = useData();
+  const { products, stocks, globalStockLogs, addGlobalStockLog, updateStock } = useData();
   const { currentUser } = useAuth();
 
   const [activeTab, setActiveTab] = useState<"stok" | "log">("stok");
@@ -23,6 +23,9 @@ export default function GlobalStockPage() {
   const [batchDraftQty, setBatchDraftQty] = useState<number>(1);
   const [batchItems, setBatchItems] = useState<{ productId: string; quantity: number }[]>([]);
   const [isSavingBatch, setIsSavingBatch] = useState(false);
+  const [editingStockProduct, setEditingStockProduct] = useState<{ id: string; name: string; barcode?: string } | null>(null);
+  const [editStockQty, setEditStockQty] = useState<string>("0");
+  const [isUpdatingStock, setIsUpdatingStock] = useState(false);
 
   const activeCategories = useMemo(() => {
     return Array.from(
@@ -138,6 +141,27 @@ export default function GlobalStockPage() {
     }
   };
 
+  const openEditStock = (product: { id: string; name: string; barcode?: string }, currentQty: number) => {
+    setEditingStockProduct(product);
+    setEditStockQty(currentQty.toString());
+  };
+
+  const handleSaveEditStock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStockProduct) return;
+    const parsedQty = editStockQty === "" ? 0 : Math.max(0, parseInt(editStockQty, 10) || 0);
+    setIsUpdatingStock(true);
+    try {
+      await updateStock(editingStockProduct.id, parsedQty);
+      showSuccess("Stok Diperbarui!", `Stok ${editingStockProduct.name} sekarang ${parsedQty} pcs.`);
+      setEditingStockProduct(null);
+    } catch (err: any) {
+      showError("Gagal Memperbarui Stok", err?.message || "Terjadi kesalahan saat menyimpan perubahan stok.");
+    } finally {
+      setIsUpdatingStock(false);
+    }
+  };
+
   return (
     <div className="p-6 max-w-6xl mx-auto space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
@@ -195,6 +219,7 @@ export default function GlobalStockPage() {
                   <th className="p-4 font-semibold">Produk</th>
                   <th className="p-4 font-semibold">Kategori</th>
                   <th className="p-4 font-semibold text-right">Stok Gudang (Pcs)</th>
+                  <th className="p-4 font-semibold text-center w-24">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-50">
@@ -225,6 +250,16 @@ export default function GlobalStockPage() {
                         <span className={`text-lg font-black ${stock > 20 ? 'text-green-600' : stock > 0 ? 'text-yellow-500' : 'text-red-500'}`}>
                           {stock}
                         </span>
+                      </td>
+                      <td className="p-4 text-center">
+                        <button
+                          type="button"
+                          onClick={() => openEditStock(product, stock)}
+                          title="Edit Stok Saat Ini"
+                          className="p-2 text-blue-500 hover:bg-blue-50 rounded-lg transition-colors"
+                        >
+                          <Edit size={16} />
+                        </button>
                       </td>
                     </tr>
                   );
@@ -470,6 +505,58 @@ export default function GlobalStockPage() {
                 {isSavingBatch ? "Menyimpan..." : `Simpan Semua (${batchItems.length})`}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Current Stock Modal */}
+      {editingStockProduct && (
+        <div className="fixed inset-0 bg-gray-900/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
+            <div className="px-6 py-4 border-b border-gray-100 bg-gray-50/50 flex items-center justify-between">
+              <h3 className="font-bold text-gray-800 text-lg flex items-center gap-2">
+                <Edit size={20} className="text-blue-500" /> Edit Stok Saat Ini
+              </h3>
+              <button type="button" onClick={() => setEditingStockProduct(null)} className="text-gray-400 hover:text-red-500 p-1 rounded-lg">
+                <X size={20} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditStock} className="p-6 space-y-4">
+              <div className="bg-gray-50 p-3.5 rounded-2xl border border-gray-100">
+                <p className="text-sm font-bold text-gray-800">{editingStockProduct.name}</p>
+                {editingStockProduct.barcode && (
+                  <p className="text-[11px] font-mono font-bold text-primary mt-0.5">{editingStockProduct.barcode}</p>
+                )}
+              </div>
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">Stok Gudang Saat Ini (Pcs)</label>
+                <input
+                  type="number"
+                  min="0"
+                  required
+                  value={editStockQty}
+                  onChange={e => setEditStockQty(e.target.value)}
+                  className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-primary/50 outline-none text-base font-bold font-inter text-gray-800"
+                  autoFocus
+                />
+              </div>
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingStockProduct(null)}
+                  className="flex-1 py-3 text-gray-500 font-bold hover:bg-gray-100 rounded-xl transition-colors"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingStock}
+                  className="flex-1 py-3 bg-primary text-white font-bold rounded-xl hover:bg-primary/90 shadow-md shadow-primary/20 transition-transform active:scale-95 disabled:opacity-60"
+                >
+                  {isUpdatingStock ? "Menyimpan..." : "Simpan Stok"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

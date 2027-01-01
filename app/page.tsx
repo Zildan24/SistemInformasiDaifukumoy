@@ -32,7 +32,9 @@ import {
   Cell,
   Legend,
   BarChart,
-  Bar
+  Bar,
+  LineChart,
+  Line
 } from "recharts";
 import { 
   format, 
@@ -60,11 +62,13 @@ function OwnerDashboard() {
   const [dateFilter, setDateFilter] = useState<"today" | "7days" | "month" | "all" | "custom">("all");
   const [locationFilter, setLocationFilter] = useState<"all" | "Stand" | "Bazaar" | "Reseller">("all");
 
-  // Date Range for Slider (Jan - Dec 2026)
+  // Date Range for Slider (dinamis: 2026 sampai tahun berjalan)
   const allDates = useMemo(() => {
-    const year = 2026;
-    const start = new Date(year, 0, 1);
-    const end = new Date(year, 11, 31);
+    const currentYear = new Date().getFullYear();
+    const startYear = Math.min(2026, currentYear);
+    const endYear = Math.max(2026, currentYear);
+    const start = new Date(startYear, 0, 1);
+    const end = new Date(endYear, 11, 31);
     return eachDayOfInterval({ start, end });
   }, []);
 
@@ -583,8 +587,10 @@ function AdminDashboard() {
 
   // ── DATE FILTER STATE ──────────────────────────────────────────────────────
   const allDates = useMemo(() => {
-    const year = 2026;
-    return eachDayOfInterval({ start: new Date(year, 0, 1), end: new Date(year, 11, 31) });
+    const currentYear = new Date().getFullYear();
+    const startYear = Math.min(2026, currentYear);
+    const endYear = Math.max(2026, currentYear);
+    return eachDayOfInterval({ start: new Date(startYear, 0, 1), end: new Date(endYear, 11, 31) });
   }, []);
 
   const initialTodayIdx = useMemo(() => {
@@ -680,40 +686,138 @@ function AdminDashboard() {
   const criticalRawMaterialsCount = criticalRawMaterials.length;
 
   // ── CHART DATA ─────────────────────────────────────────────────────────────
-  const cashflowChartData = useMemo(() => {
+  const formatCompactRp = (val: number) => {
+    const abs = Math.abs(val);
+    const sign = val < 0 ? "-" : "";
+    if (abs >= 1_000_000) return `${sign}Rp${(abs / 1_000_000).toFixed(1)}jt`;
+    if (abs >= 1_000) return `${sign}Rp${Math.round(abs / 1_000)}k`;
+    return `${sign}Rp${abs}`;
+  };
+
+  // 1. Line Chart: Tren Arus Kas & Profitabilitas (Omzet, Total Biaya, Laba Bersih)
+  const profitabilityTrendData = useMemo(() => {
+    const computeBucket = (
+      logsInBucket: typeof filteredLogs,
+      txsInBucket: typeof filteredTxs
+    ) => {
+      const logOmzet = logsInBucket.reduce((sum, log) => {
+        const p = products.find(prod => prod.id === log.productId);
+        return sum + log.soldQuantity * (log.priceSnapshot ?? (p?.price || 0));
+      }, 0);
+      const logHpp = logsInBucket.reduce((sum, log) => {
+        const p = products.find(prod => prod.id === log.productId);
+        return sum + log.soldQuantity * (log.hppSnapshot ?? (p?.hpp || 0));
+      }, 0);
+      const logWaste = logsInBucket.reduce((sum, log) => {
+        const p = products.find(prod => prod.id === log.productId);
+        return sum + (log.realWaste || 0) * (log.hppSnapshot ?? (p?.hpp || 0));
+      }, 0);
+      const txIncome = txsInBucket
+        .filter(t => t.type === "income")
+        .reduce((s, t) => s + t.amount, 0);
+      const txExpense = txsInBucket
+        .filter(t => t.type === "expense")
+        .reduce((s, t) => s + t.amount, 0);
+
+      const omzetVal = logOmzet > 0 ? logOmzet : txIncome;
+      const totalBiaya = txExpense + logHpp + logWaste;
+      const labaBersih = omzetVal - totalBiaya;
+      return { omzet: omzetVal, biaya: totalBiaya, labaBersih };
+    };
+
     const days = eachDayOfInterval({ start: filterStart, end: filterEnd });
     if (days.length > 60) {
       return eachMonthOfInterval({ start: filterStart, end: filterEnd }).map(month => {
-        const ms = startOfMonth(month); const me = endOfMonth(month);
-        return { label: format(month, "MMM"), pemasukan: filteredTxs.filter(t => t.type === "income"  && isWithinInterval(new Date(t.date), { start: ms, end: me })).reduce((s, t) => s + t.amount, 0), pengeluaran: filteredTxs.filter(t => t.type === "expense" && isWithinInterval(new Date(t.date), { start: ms, end: me })).reduce((s, t) => s + t.amount, 0) };
+        const ms = startOfMonth(month);
+        const me = endOfMonth(month);
+        const bucketLogs = filteredLogs.filter(l => isWithinInterval(new Date(l.date), { start: ms, end: me }));
+        const bucketTxs = filteredTxs.filter(t => isWithinInterval(new Date(t.date), { start: ms, end: me }));
+        return { label: format(month, "MMM"), ...computeBucket(bucketLogs, bucketTxs) };
       });
     }
     return days.map(day => {
       const ds = format(day, "yyyy-MM-dd");
-      return { label: format(day, "dd MMM"), pemasukan: filteredTxs.filter(t => t.type === "income"  && t.date.startsWith(ds)).reduce((s, t) => s + t.amount, 0), pengeluaran: filteredTxs.filter(t => t.type === "expense" && t.date.startsWith(ds)).reduce((s, t) => s + t.amount, 0) };
+      const bucketLogs = filteredLogs.filter(l => l.date.startsWith(ds));
+      const bucketTxs = filteredTxs.filter(t => t.date.startsWith(ds));
+      return { label: format(day, "dd MMM"), ...computeBucket(bucketLogs, bucketTxs) };
     });
-  }, [filteredTxs, filterStart, filterEnd]);
+  }, [filteredLogs, filteredTxs, products, filterStart, filterEnd]);
 
-  const stockDistributionData = useMemo(() => {
-    const totalGudang = stocks.reduce((sum, s) => sum + s.quantityActual, 0);
-    const totalStand  = stockTransfers.filter(t => { const d = new Date(t.date); return d >= filterStart && d <= filterEnd; }).reduce((sum, t) => sum + t.quantity, 0);
-    return [{ name: "Gudang Pusat", value: totalGudang }, { name: "Stan/Reseller", value: totalStand }];
-  }, [stocks, stockTransfers, filterStart, filterEnd]);
+  // 2. Horizontal Bar Chart: Top 5 Distribusi Stok per Lokasi (khusus kanal/stand/reseller, tanpa Gudang Pusat)
+  const stockByLocationData = useMemo(() => {
+    const locMap: Record<string, number> = {};
 
-  const hasStockData = useMemo(() => stockDistributionData.some(d => d.value > 0), [stockDistributionData]);
+    stockTransfers
+      .filter(t => {
+        const d = new Date(t.date);
+        return d >= filterStart && d <= filterEnd;
+      })
+      .forEach(t => {
+        const dest = (t.destination || "Lainnya").trim();
+        if (dest.toLowerCase() === "gudang pusat") return;
+        locMap[dest] = (locMap[dest] || 0) + t.quantity;
+      });
 
-  const topResellers = useMemo(() => {
-    const salesMap: Record<string, { qty: number; revenue: number }> = {};
+    return Object.entries(locMap)
+      .map(([name, qty]) => ({ name, qty }))
+      .filter(item => item.qty > 0)
+      .sort((a, b) => b.qty - a.qty)
+      .slice(0, 5);
+  }, [stockTransfers, filterStart, filterEnd]);
+
+  const hasStockLocationData = useMemo(
+    () => stockByLocationData.some(d => d.qty > 0),
+    [stockByLocationData]
+  );
+
+  // 3. Horizontal Bar Chart: Performa Penjualan per Stand/Kanal
+  const channelSalesData = useMemo(() => {
+    const map: Record<string, { qty: number; revenue: number }> = {};
+
+    filteredLogs.forEach(log => {
+      const name = (log.subLocation || log.canal || "Lainnya").trim();
+      const p = products.find(prod => prod.id === log.productId);
+      const price = log.priceSnapshot ?? (p?.price || 0);
+      if (!map[name]) map[name] = { qty: 0, revenue: 0 };
+      map[name].qty += log.soldQuantity;
+      map[name].revenue += log.soldQuantity * price;
+    });
+
     filteredPOs.forEach(po => {
+      const name = (po.resellerName ? `PO: ${po.resellerName}` : "Reseller").trim();
       const p = products.find(prod => prod.id === po.productId);
-      if (!salesMap[po.resellerName]) salesMap[po.resellerName] = { qty: 0, revenue: 0 };
-      salesMap[po.resellerName].qty     += po.quantity;
-      salesMap[po.resellerName].revenue += (p?.price || 0) * po.quantity;
+      const price = p?.price || 0;
+      if (!map[name]) map[name] = { qty: 0, revenue: 0 };
+      map[name].qty += po.quantity;
+      map[name].revenue += po.quantity * price;
     });
-    return Object.entries(salesMap).map(([name, data]) => ({ name, ...data })).sort((a, b) => b.revenue - a.revenue).slice(0, 3);
-  }, [filteredPOs, products]);
 
-  const COLORS = ["#FF65C5", "#fbbf24", "#3b82f6", "#10b981", "#8b5cf6"];
+    return Object.entries(map)
+      .map(([name, data]) => ({ name, ...data }))
+      .filter(item => item.qty > 0 || item.revenue > 0)
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 5);
+  }, [filteredLogs, filteredPOs, products]);
+
+  // 4. Grouped Bar Chart: Top 5 Produk Terlaris vs Waste
+  const topProductsVsWasteData = useMemo(() => {
+    const map: Record<string, { name: string; sold: number; waste: number }> = {};
+
+    filteredLogs.forEach(log => {
+      const p = products.find(prod => prod.id === log.productId);
+      const name = p?.name || `Produk #${log.productId}`;
+      if (!map[log.productId]) map[log.productId] = { name, sold: 0, waste: 0 };
+      map[log.productId].sold += log.soldQuantity || 0;
+      map[log.productId].waste += (log.realWaste || 0) + (log.reusableWaste || 0);
+    });
+
+    return Object.values(map)
+      .filter(item => item.sold > 0 || item.waste > 0)
+      .sort((a, b) => b.sold - a.sold)
+      .slice(0, 5);
+  }, [filteredLogs, products]);
+
+  const LOCATION_COLORS = ["#FF65C5", "#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#06b6d4", "#f43f5e"];
 
   const formatCurrency = (val: number) =>
     new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(val);
@@ -797,61 +901,189 @@ function AdminDashboard() {
         </div>
       </div>
 
-      {/* Row 3: Cashflow + Donut + Top Resellers */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="bg-white p-5 rounded-3xl shadow-sm border border-gray-100 space-y-4">
+      {/* Baris 2 (full-width): Line Chart Tren Arus Kas & Profitabilitas */}
+      <div className="w-full bg-white p-6 rounded-3xl shadow-sm border border-gray-100 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <h3 className="text-base font-bold text-gray-800 font-montserrat">Arus Kas Harian</h3>
-            <p className="text-xs text-gray-400 font-inter">Pemasukan vs Pengeluaran finansial periode ini</p>
-          </div>
-          <div className="h-[220px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={cashflowChartData} margin={{ top: 10, right: 0, left: -10, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                <XAxis dataKey="label" stroke="#9ca3af" fontSize={10} tickLine={false} axisLine={false} />
-                <YAxis stroke="#9ca3af" fontSize={10} tickLine={false} axisLine={false} tickFormatter={(val) => `Rp${val / 1000}k`} />
-                <RechartsTooltip contentStyle={{ borderRadius: "16px", border: "none", boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.05)" }} formatter={(val: any) => formatCurrency(val)} />
-                <Legend iconType="circle" wrapperStyle={{ fontSize: "10px", fontFamily: 'Inter' }} />
-                <Bar dataKey="pemasukan"  name="Pemasukan"  fill="#10b981" radius={[3, 3, 0, 0]} />
-                <Bar dataKey="pengeluaran" name="Pengeluaran" fill="#FF65C5" radius={[3, 3, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            <h3 className="text-base font-bold text-gray-800 font-montserrat">Tren Arus Kas &amp; Profitabilitas</h3>
+            <p className="text-xs text-gray-400 font-inter">Perbandingan Omzet, Total Biaya/Pengeluaran, dan Laba Bersih ({filterLabel})</p>
           </div>
         </div>
+        <div className="h-[320px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={profitabilityTrendData} margin={{ top: 10, right: 20, left: 4, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
+              <XAxis dataKey="label" stroke="#9ca3af" fontSize={11} tickLine={false} axisLine={false} />
+              <YAxis stroke="#9ca3af" fontSize={11} tickLine={false} axisLine={false} tickFormatter={formatCompactRp} width={64} />
+              <RechartsTooltip
+                content={({ active, payload, label }) => {
+                  if (!active || !payload || payload.length === 0) return null;
+                  return (
+                    <div className="bg-white/95 backdrop-blur-sm p-3.5 rounded-2xl shadow-xl border border-gray-100 text-xs font-inter space-y-1.5 min-w-[210px]">
+                      <p className="font-bold text-gray-800 border-b border-gray-100 pb-1.5">{label}</p>
+                      {payload.map((entry: any) => (
+                        <div key={entry.dataKey} className="flex items-center justify-between gap-4">
+                          <span className="flex items-center gap-1.5 text-gray-600 font-medium">
+                            <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: entry.color }} />
+                            {entry.name}
+                          </span>
+                          <span className={`font-bold ${entry.dataKey === "labaBersih" && entry.value < 0 ? "text-red-500" : "text-gray-800"}`}>
+                            {formatCurrency(Number(entry.value || 0))}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                }}
+              />
+              <Legend iconType="circle" wrapperStyle={{ fontSize: "11px", fontFamily: "Inter", paddingTop: "8px" }} />
+              <Line type="monotone" dataKey="omzet" name="Omzet" stroke="#10b981" strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} />
+              <Line type="monotone" dataKey="biaya" name="Total Biaya / Pengeluaran" stroke="#f43f5e" strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} />
+              <Line type="monotone" dataKey="labaBersih" name="Laba Bersih" stroke="#3b82f6" strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
 
-        <div className="bg-white p-5 rounded-3xl shadow-sm border border-gray-100 space-y-4">
+      {/* Baris 3 (3 Kolom Sejajar, Tanpa Scrollbar, Maks 5 Bar, Tinggi Seragam) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
+        {/* Card 1: Top 5 Distribusi Stok per Lokasi */}
+        <div className="bg-white p-5 rounded-3xl shadow-sm border border-gray-100 flex flex-col h-full space-y-4">
           <div>
-            <h3 className="text-base font-bold text-gray-800 font-montserrat">Distribusi Stok Global</h3>
-            <p className="text-xs text-gray-400 font-inter">Sebaran moci di gudang pusat vs stan reseller</p>
+            <h3 className="text-base font-bold text-gray-800 font-montserrat">Top 5 Distribusi Stok</h3>
+            <p className="text-xs text-gray-400 font-inter">Sebaran stok di kanal/stand/reseller (pcs)</p>
           </div>
-          <div className="h-[220px] flex items-center justify-center relative">
-            {hasStockData ? (
+          <div className="h-[280px] w-full flex items-center justify-center">
+            {hasStockLocationData ? (
               <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie data={stockDistributionData} cx="50%" cy="45%" innerRadius={45} outerRadius={65} paddingAngle={3} dataKey="value">
-                    {stockDistributionData.map((entry, index) => (<Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />))}
-                  </Pie>
-                  <RechartsTooltip formatter={(value: any) => `${value} pcs`} />
-                  <Legend verticalAlign="bottom" height={36} iconType="circle" wrapperStyle={{ fontSize: "10px", fontFamily: 'Inter' }} />
-                </PieChart>
+                <BarChart data={stockByLocationData} layout="vertical" margin={{ top: 4, right: 20, left: 0, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f3f4f6" />
+                  <XAxis type="number" stroke="#9ca3af" fontSize={10} tickLine={false} axisLine={false} />
+                  <YAxis
+                    type="category"
+                    dataKey="name"
+                    stroke="#4b5563"
+                    fontSize={10}
+                    tickLine={false}
+                    axisLine={false}
+                    width={96}
+                    tickFormatter={(val: string) => (val.length > 14 ? `${val.slice(0, 13)}…` : val)}
+                  />
+                  <RechartsTooltip
+                    cursor={{ fill: "#fdf2f8" }}
+                    contentStyle={{ borderRadius: "14px", border: "none", boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.08)", fontSize: "12px" }}
+                    formatter={(value: any) => [`${value} pcs`, "Jumlah Stok"]}
+                  />
+                  <Bar dataKey="qty" name="Stok" radius={[0, 8, 8, 0]} barSize={22}>
+                    {stockByLocationData.map((entry, idx) => (
+                      <Cell key={entry.name} fill={LOCATION_COLORS[idx % LOCATION_COLORS.length]} />
+                    ))}
+                  </Bar>
+                </BarChart>
               </ResponsiveContainer>
-            ) : <div className="text-center text-xs text-gray-400 font-inter">Belum ada data distribusi stok.</div>}
+            ) : (
+              <div className="text-center text-xs text-gray-400 font-inter">
+                Belum ada data distribusi stok pada periode ini.
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-3xl shadow-sm border border-gray-100 space-y-4 flex flex-col">
+        {/* Card 2: Top 5 Performa Penjualan per Stand/Kanal */}
+        <div className="bg-white p-5 rounded-3xl shadow-sm border border-gray-100 flex flex-col h-full space-y-4">
           <div>
-            <h3 className="text-base font-bold text-gray-800 font-montserrat">Top 3 Reseller/Stan</h3>
-            <p className="text-xs text-gray-400 font-inter">Kanal paling aktif pada periode ini</p>
+            <h3 className="text-base font-bold text-gray-800 font-montserrat">Top 5 Penjualan Kanal</h3>
+            <p className="text-xs text-gray-400 font-inter">Nominal (Rp) &amp; total pcs terjual tertinggi</p>
           </div>
-          <div className="space-y-2.5 font-inter">
-            {topResellers.length > 0 ? topResellers.map((reseller, idx) => (
-              <div key={idx} className="flex items-center gap-2 bg-gray-50 p-2.5 rounded-2xl border border-gray-100">
-                <div className={`w-7 h-7 rounded-xl flex items-center justify-center font-bold text-xs shrink-0 ${idx === 0 ? "bg-amber-100 text-amber-700" : idx === 1 ? "bg-slate-100 text-slate-700" : "bg-orange-100 text-orange-700"}`}>{idx + 1}</div>
-                <div className="min-w-0 flex-1"><p className="font-bold text-gray-800 text-[11px] truncate">{reseller.name}</p><p className="text-[9px] text-gray-400">{reseller.qty} pcs terjual</p></div>
-                <span className="font-black text-[11px] text-primary shrink-0">{formatCurrency(reseller.revenue)}</span>
+          <div className="h-[280px] w-full flex items-center justify-center">
+            {channelSalesData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={channelSalesData} layout="vertical" margin={{ top: 4, right: 20, left: 0, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f3f4f6" />
+                  <XAxis type="number" stroke="#9ca3af" fontSize={10} tickLine={false} axisLine={false} tickFormatter={formatCompactRp} />
+                  <YAxis
+                    type="category"
+                    dataKey="name"
+                    stroke="#4b5563"
+                    fontSize={10}
+                    tickLine={false}
+                    axisLine={false}
+                    width={96}
+                    tickFormatter={(val: string) => (val.length > 14 ? `${val.slice(0, 13)}…` : val)}
+                  />
+                  <RechartsTooltip
+                    cursor={{ fill: "#fdf2f8" }}
+                    content={({ active, payload }) => {
+                      if (!active || !payload || payload.length === 0) return null;
+                      const row = payload[0].payload;
+                      return (
+                        <div className="bg-white p-3 rounded-2xl shadow-xl border border-gray-100 text-xs font-inter space-y-1">
+                          <p className="font-bold text-gray-800">{row.name}</p>
+                          <p className="text-emerald-600 font-bold">{formatCurrency(row.revenue)}</p>
+                          <p className="text-gray-500 font-medium">{row.qty} pcs terjual</p>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Bar dataKey="revenue" name="Penjualan (Rp)" fill="#FF65C5" radius={[0, 8, 8, 0]} barSize={22} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="text-center text-xs text-gray-400 font-inter">
+                Belum ada data penjualan kanal pada periode ini.
               </div>
-            )) : <div className="text-center py-8 text-xs text-gray-400">Tidak ada data penjualan pada periode ini.</div>}
+            )}
+          </div>
+        </div>
+
+        {/* Card 3: Top 5 Produk Terlaris vs Waste */}
+        <div className="bg-white p-5 rounded-3xl shadow-sm border border-gray-100 flex flex-col h-full space-y-4">
+          <div>
+            <h3 className="text-base font-bold text-gray-800 font-montserrat">Top 5 Produk vs Waste</h3>
+            <p className="text-xs text-gray-400 font-inter">Perbandingan terjual (pcs) vs waste (pcs)</p>
+          </div>
+          <div className="h-[280px] w-full flex items-center justify-center">
+            {topProductsVsWasteData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={topProductsVsWasteData} layout="vertical" margin={{ top: 4, right: 20, left: 0, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f3f4f6" />
+                  <XAxis type="number" stroke="#9ca3af" fontSize={10} tickLine={false} axisLine={false} />
+                  <YAxis
+                    type="category"
+                    dataKey="name"
+                    stroke="#4b5563"
+                    fontSize={10}
+                    tickLine={false}
+                    axisLine={false}
+                    width={96}
+                    tickFormatter={(val: string) => (val.length > 14 ? `${val.slice(0, 13)}…` : val)}
+                  />
+                  <RechartsTooltip
+                    cursor={{ fill: "#f8fafc" }}
+                    content={({ active, payload }) => {
+                      if (!active || !payload || payload.length === 0) return null;
+                      const row = payload[0].payload;
+                      const total = row.sold + row.waste;
+                      const wastePct = total > 0 ? ((row.waste / total) * 100).toFixed(1) : "0.0";
+                      return (
+                        <div className="bg-white p-3 rounded-2xl shadow-xl border border-gray-100 text-xs font-inter space-y-1">
+                          <p className="font-bold text-gray-800">{row.name}</p>
+                          <p className="text-emerald-600 font-bold">Terjual: {row.sold} pcs</p>
+                          <p className="text-rose-500 font-bold">Waste: {row.waste} pcs ({wastePct}%)</p>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Legend iconType="circle" wrapperStyle={{ fontSize: "10px", fontFamily: "Inter", paddingTop: "6px" }} />
+                  <Bar dataKey="sold" name="Terjual" fill="#10b981" radius={[0, 6, 6, 0]} barSize={10} />
+                  <Bar dataKey="waste" name="Waste" fill="#f43f5e" radius={[0, 6, 6, 0]} barSize={10} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="text-center text-xs text-gray-400 font-inter">
+                Belum ada data penjualan &amp; waste produk pada periode ini.
+              </div>
+            )}
           </div>
         </div>
       </div>

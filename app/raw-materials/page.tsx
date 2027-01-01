@@ -30,7 +30,7 @@ export default function RawMaterialsPage() {
   const [isSavingBatch, setIsSavingBatch] = useState(false);
   
   // Forms
-  const [materialForm, setMaterialForm] = useState({ id: "", name: "", unit: "kg", minStock: 10, barcode: "" });
+  const [materialForm, setMaterialForm] = useState({ id: "", name: "", unit: "kg", minStock: 10, currentStock: 0, barcode: "" });
   const [mutasiForm, setMutasiForm] = useState({ rawMaterialId: "", type: "in" as "in" | "out", quantity: 1, description: "" });
 
   if (currentUser?.role !== "admin") {
@@ -55,6 +55,7 @@ export default function RawMaterialsPage() {
           name: materialForm.name,
           unit: materialForm.unit,
           minStock: materialForm.minStock,
+          currentStock: Math.max(0, Number(materialForm.currentStock) || 0),
           barcode: materialForm.barcode.trim() ? materialForm.barcode.trim().toUpperCase() : undefined
         });
         showSuccess("Tersimpan!", "Bahan baku berhasil diperbarui.");
@@ -64,13 +65,13 @@ export default function RawMaterialsPage() {
           name: materialForm.name,
           unit: materialForm.unit,
           minStock: materialForm.minStock,
-          currentStock: 0,
+          currentStock: Math.max(0, Number(materialForm.currentStock) || 0),
           barcode: materialForm.barcode.trim() ? materialForm.barcode.trim().toUpperCase() : undefined
         });
         showSuccess("Ditambahkan!", "Bahan baku baru berhasil ditambahkan.");
         setIsAddModalOpen(false);
       }
-      setMaterialForm({ id: "", name: "", unit: "kg", minStock: 10, barcode: "" });
+      setMaterialForm({ id: "", name: "", unit: "kg", minStock: 10, currentStock: 0, barcode: "" });
     } catch (err: any) {
       showError("Gagal Menyimpan", err.message);
     }
@@ -94,6 +95,7 @@ export default function RawMaterialsPage() {
       name: rm.name,
       unit: rm.unit,
       minStock: rm.minStock,
+      currentStock: Number(rm.currentStock) || 0,
       barcode: rm.barcode || ""
     });
     setIsEditModalOpen(true);
@@ -250,7 +252,7 @@ export default function RawMaterialsPage() {
         <div className="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden">
           <div className="p-4 border-b border-gray-100 bg-gray-50/50 flex justify-end">
             <button 
-              onClick={() => { setMaterialForm({ id: "", name: "", unit: "kg", minStock: 10, barcode: "" }); setIsAddModalOpen(true); }}
+              onClick={() => { setMaterialForm({ id: "", name: "", unit: "kg", minStock: 10, currentStock: 0, barcode: "" }); setIsAddModalOpen(true); }}
               className="bg-gray-800 hover:bg-gray-900 text-white px-4 py-2 rounded-lg font-bold flex items-center gap-2 text-sm shadow-sm"
             >
               <Plus size={16} /> Tambah Item Baru
@@ -415,6 +417,30 @@ export default function RawMaterialsPage() {
                   />
                 </div>
               </div>
+              {isEditModalOpen && (
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">Jumlah / Stok Saat Ini</label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      required
+                      value={materialForm.currentStock}
+                      onChange={e =>
+                        setMaterialForm({
+                          ...materialForm,
+                          currentStock: e.target.value === "" ? 0 : parseFloat(e.target.value) || 0
+                        })
+                      }
+                      className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-primary/50 outline-none text-sm font-bold font-inter pr-16"
+                    />
+                    <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400 uppercase">
+                      {materialForm.unit}
+                    </span>
+                  </div>
+                </div>
+              )}
               <div className="flex gap-3 pt-4">
                 <button type="button" onClick={() => { setIsAddModalOpen(false); setIsEditModalOpen(false); }} className="flex-1 py-3 text-gray-500 font-bold hover:bg-gray-100 rounded-xl transition-colors">Batal</button>
                 <button type="submit" className="flex-1 py-3 bg-gray-800 text-white font-bold rounded-xl hover:bg-gray-900 shadow-md transition-transform active:scale-95">Simpan</button>

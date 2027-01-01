@@ -529,12 +529,14 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
       created_by: currentUser?.id
     }]).select().single();
 
-    if (error) alert("Gagal menambah transaksi: " + error.message);
-    else if (data) {
+    if (error) {
+      alert("Gagal menambah transaksi: " + error.message);
+      throw new Error(error.message);
+    } else if (data) {
       const resolvedLocation =
         t.location ||
         (data.location_id ? locations.find(l => l.id === data.location_id.toString())?.name : undefined);
-      setTransactions([{
+      setTransactions(prev => [{
         id: data.id.toString(),
         type: data.type === 'Pemasukan' ? 'income' : 'expense',
         amount: Number(data.amount),
@@ -543,7 +545,7 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
         description: data.notes || '',
         locationId: data.location_id?.toString(),
         location: resolvedLocation
-      }, ...transactions]);
+      }, ...prev]);
     }
   };
 

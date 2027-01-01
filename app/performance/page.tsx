@@ -30,11 +30,13 @@ export default function PerformancePage() {
   const [dateFilter, setDateFilter] = useState<DateFilterOption>("7days");
   const [sortBy, setSortBy] = useState<SortOption>("terlaris");
 
-  // Date Range for Slider (Jan - Dec 2026)
+  // Date Range for Slider (dinamis: 2026 sampai tahun berjalan)
   const allDates = useMemo(() => {
-    const year = 2026;
-    const start = new Date(year, 0, 1);
-    const end = new Date(year, 11, 31);
+    const currentYear = new Date().getFullYear();
+    const startYear = Math.min(2026, currentYear);
+    const endYear = Math.max(2026, currentYear);
+    const start = new Date(startYear, 0, 1);
+    const end = new Date(endYear, 11, 31);
     return eachDayOfInterval({ start, end });
   }, []);
 
