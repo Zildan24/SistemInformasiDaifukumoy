@@ -44,6 +44,10 @@ export type Transaction = {
   description: string;
   locationId?: string;
   location?: string;
+  createdAt?: string;
+  isBackdated?: boolean;
+  backdateReason?: string;
+  batchId?: string;
 };
 
 export type PreOrder = {
@@ -60,9 +64,9 @@ export type PreOrder = {
   snapToken?: string | null;
 };
 
-export type ProductionLog = { id: string; date: string; productId: string; morningProduction: number; soldQuantity: number; realWaste?: number; reusableWaste?: number; canal?: string; subLocation?: string; hppSnapshot?: number; priceSnapshot?: number; };
-export type GlobalStockLog = { id: string; date: string; productId: string; type: "in" | "out"; quantity: number; description: string; };
-export type StockTransfer = { id: string; date: string; productId: string; quantity: number; destination: string; };
+export type ProductionLog = { id: string; date: string; productId: string; morningProduction: number; soldQuantity: number; realWaste?: number; reusableWaste?: number; canal?: string; subLocation?: string; hppSnapshot?: number; priceSnapshot?: number; createdAt?: string; isBackdated?: boolean; backdateReason?: string; batchId?: string; };
+export type GlobalStockLog = { id: string; date: string; productId: string; type: "in" | "out"; quantity: number; description: string; createdAt?: string; isBackdated?: boolean; backdateReason?: string; affectsCurrentStock?: boolean; };
+export type StockTransfer = { id: string; date: string; productId: string; quantity: number; destination: string; createdAt?: string; isBackdated?: boolean; backdateReason?: string; affectsCurrentStock?: boolean; };
 export type RawMaterial = { id: string; name: string; unit: string; minStock: number; currentStock: number; barcode?: string; };
 export type RawMaterialLog = { id: string; rawMaterialId: string; date: string; type: "in" | "out"; quantity: number; description: string; };
 export type Channel = { id: string; name: string; description: string; status: "active" | "inactive"; hasSubLocation: boolean; };
@@ -87,12 +91,14 @@ type DataContextType = {
   
   // Real Supabase methods
   addTransaction: (transaction: Omit<Transaction, "id">) => Promise<void>;
+  updateTransaction: (id: string, updates: Partial<Pick<Transaction, "amount" | "category" | "description" | "locationId" | "location">>) => Promise<void>;
+  deleteTransaction: (id: string) => Promise<void>;
   updateStock: (stockId: string, newQuantity: number) => Promise<void>;
   addPreOrder: (preOrder: Omit<PreOrder, "id" | "status" | "createdAt" | "snapToken"> & { status?: PreOrder["status"], snapToken?: string, createdAt?: string }) => Promise<PreOrder | null>;
   updatePreOrderStatus: (preOrderId: string, status: PreOrder["status"], adminNotes?: string, skipRefresh?: boolean) => Promise<void>;
   addProduct: (product: Omit<Product, "id">) => Promise<void>;
   updateProduct: (id: string, product: Partial<Product>) => Promise<void>;
-  deleteProduct: (id: string) => Promise<void>;
+  deleteProduct: (id: string) => Promise<boolean>;
   
   addChannel: (channel: Omit<Channel, "id">) => Promise<void>;
   updateChannel: (id: string, channel: Partial<Channel>) => Promise<void>;
@@ -124,6 +130,13 @@ type DataContextType = {
   addGlobalStockLog: (log: Omit<GlobalStockLog, "id">) => void;
   saveOpname: (logId: string | undefined, date: string, productId: string, canal: string, subLocation: string, sold: number, realWaste: number, reusableWaste: number, assigned: number) => Promise<void>;
   saveOpnamesBatch: (batchData: any[]) => Promise<void>;
+  updateOpnameItem: (params: {
+    logId: string;
+    sold: number;
+    realWaste: number;
+    reusableWaste: number;
+  }) => Promise<void>;
+  deleteOpnameSession: (date: string, canal: string, subLocation: string, batchId?: string) => Promise<void>;
   saveProductionPlans: (plans: Omit<ProductionPlan, "id" | "created_at">[]) => Promise<void>;
   refreshData: () => Promise<void>;
 };
@@ -222,11 +235,15 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
       if (mutData) {
         setGlobalStockLogs(mutData.map(m => ({
           id: m.id.toString(),
-          date: m.created_at.split('T')[0],
+          date: m.transaction_date || m.created_at.split('T')[0],
           productId: m.product_id.toString(),
           type: m.type === 'Tambah Produksi' ? 'in' : 'out',
           quantity: m.qty,
-          description: m.notes || ''
+          description: m.notes || '',
+          createdAt: m.created_at,
+          isBackdated: Boolean(m.is_backdated),
+          backdateReason: m.backdate_reason || undefined,
+          affectsCurrentStock: m.affects_current_stock !== false
         })));
 
         setStockTransfers(mutData.filter(m => m.type.startsWith('Kirim ke Cabang')).map(m => {
@@ -237,10 +254,14 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
           }
           return {
             id: m.id.toString(),
-            date: m.created_at.split('T')[0],
+            date: m.transaction_date || m.created_at.split('T')[0],
             productId: m.product_id.toString(),
             quantity: m.qty,
-            destination: dest || 'Cabang/Reseller'
+            destination: dest || 'Cabang/Reseller',
+            createdAt: m.created_at,
+            isBackdated: Boolean(m.is_backdated),
+            backdateReason: m.backdate_reason || undefined,
+            affectsCurrentStock: m.affects_current_stock !== false
           };
         }));
       }
@@ -262,10 +283,14 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
             type: t.type === 'Pemasukan' ? 'income' : 'expense',
             amount: Number(t.amount),
             category: t.category,
-            date: t.recorded_at,
+            date: t.transaction_date || t.recorded_at,
             description: t.notes || '',
             locationId: t.location_id?.toString(),
-            location: locName
+            location: locName,
+            createdAt: t.created_at || t.recorded_at,
+            isBackdated: Boolean(t.is_backdated),
+            backdateReason: t.backdate_reason || undefined,
+            batchId: t.batch_id || undefined
           };
         }));
       }
@@ -331,7 +356,7 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
       if (opnames) {
         setProductionLogs(opnames.map(op => ({
           id: op.id.toString(),
-          date: op.date,
+          date: op.transaction_date || op.date,
           productId: op.product_id.toString(),
           canal: op.channels?.name || '',
           subLocation: op.locations?.name || '',
@@ -340,7 +365,11 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
           realWaste: op.real_waste,
           reusableWaste: op.reusable_waste,
           hppSnapshot: op.hpp_snapshot,
-          priceSnapshot: op.price_snapshot
+          priceSnapshot: op.price_snapshot,
+          createdAt: op.created_at,
+          isBackdated: Boolean(op.is_backdated),
+          backdateReason: op.backdate_reason || undefined,
+          batchId: op.batch_id || undefined
         })));
       }
 
@@ -519,11 +548,26 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
 
   // Financial Records
   const addTransaction = async (t: Omit<Transaction, "id">) => {
+    const todayStr = format(new Date(), "yyyy-MM-dd");
+    const transactionDate = t.date ? t.date.slice(0, 10) : todayStr;
+    const isBackdated = t.isBackdated ?? transactionDate < todayStr;
+    const backdateReason = isBackdated ? (t.backdateReason || "").trim() : "";
+
+    if (transactionDate > todayStr) {
+      throw new Error("Tanggal transaksi tidak boleh di masa depan.");
+    }
+    if (isBackdated && !backdateReason) {
+      throw new Error("Alasan backdate wajib diisi untuk transaksi tanggal lampau.");
+    }
+
     const { data, error } = await supabase.from('financial_records').insert([{
       type: t.type === 'income' ? 'Pemasukan' : 'Pengeluaran',
       amount: t.amount,
       category: t.category,
-      recorded_at: t.date,
+      recorded_at: new Date().toISOString(),
+      transaction_date: transactionDate,
+      is_backdated: isBackdated,
+      backdate_reason: isBackdated ? backdateReason : null,
       notes: t.description,
       location_id: t.locationId ? parseInt(t.locationId) : null,
       created_by: currentUser?.id
@@ -541,12 +585,86 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
         type: data.type === 'Pemasukan' ? 'income' : 'expense',
         amount: Number(data.amount),
         category: data.category,
-        date: data.recorded_at,
+        date: data.transaction_date || data.recorded_at,
         description: data.notes || '',
         locationId: data.location_id?.toString(),
-        location: resolvedLocation
+        location: resolvedLocation,
+        createdAt: data.created_at || data.recorded_at,
+        isBackdated: Boolean(data.is_backdated ?? isBackdated),
+        backdateReason: data.backdate_reason || (isBackdated ? backdateReason : undefined)
       }, ...prev]);
     }
+  };
+
+  const updateTransaction = async (
+    id: string,
+    updates: Partial<Pick<Transaction, "amount" | "category" | "description" | "locationId" | "location">>
+  ) => {
+    const existing = transactions.find(t => t.id === id);
+    if (existing && existing.type === "income") {
+      throw new Error("Transaksi pemasukan otomatis dari Opname terkunci dan tidak dapat diubah di halaman Keuangan.");
+    }
+
+    const payload: Record<string, any> = {};
+    if (updates.amount !== undefined) payload.amount = updates.amount;
+    if (updates.category !== undefined) payload.category = updates.category;
+    if (updates.description !== undefined) payload.notes = updates.description;
+    if (updates.locationId !== undefined) {
+      payload.location_id = updates.locationId ? parseInt(updates.locationId, 10) : null;
+    }
+
+    const { data, error } = await supabase
+      .from('financial_records')
+      .update(payload)
+      .eq('id', parseInt(id, 10))
+      .select()
+      .single();
+
+    if (error) {
+      throw new Error("Gagal memperbarui transaksi: " + error.message);
+    }
+
+    if (data) {
+      const resolvedLocation =
+        updates.location !== undefined
+          ? updates.location
+          : data.location_id
+          ? locations.find(l => l.id === data.location_id.toString())?.name
+          : undefined;
+
+      setTransactions(prev =>
+        prev.map(t =>
+          t.id === id
+            ? {
+                ...t,
+                amount: Number(data.amount),
+                category: data.category,
+                description: data.notes || '',
+                locationId: data.location_id?.toString(),
+                location: resolvedLocation,
+              }
+            : t
+        )
+      );
+    }
+  };
+
+  const deleteTransaction = async (id: string) => {
+    const existing = transactions.find(t => t.id === id);
+    if (existing && existing.type === "income") {
+      throw new Error("Transaksi pemasukan otomatis dari Opname tidak dapat dihapus di Keuangan. Gunakan tombol Void Sesi di halaman Stock Opname.");
+    }
+
+    const { error } = await supabase
+      .from('financial_records')
+      .delete()
+      .eq('id', parseInt(id, 10));
+
+    if (error) {
+      throw new Error("Gagal menghapus transaksi: " + error.message);
+    }
+
+    setTransactions(prev => prev.filter(t => t.id !== id));
   };
 
   // Global Stocks
@@ -1035,48 +1153,158 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const deleteProduct = async (id: string) => {
-    const { error } = await supabase.from('products').delete().eq('id', id);
-    if (error) alert("Gagal menghapus produk: " + error.message);
-    else {
-      setProducts(products.filter(p => p.id !== id));
-      setStocks(stocks.filter(s => s.productId !== id));
+    const productId = parseInt(id);
+
+    // Bersihkan semua data yang mereferensikan produk ini terlebih dahulu
+    const relatedTables = [
+      'production_plans',
+      'product_channel_prices',
+      'global_stocks',
+      'stock_mutations',
+      'stock_opnames',
+      'pre_orders',
+    ];
+
+    for (const table of relatedTables) {
+      const { error } = await supabase.from(table).delete().eq('product_id', productId);
+      if (error) {
+        alert(`Gagal menghapus produk: gagal membersihkan data ${table}: ${error.message}`);
+        return false;
+      }
     }
+
+    const { error } = await supabase.from('products').delete().eq('id', productId);
+    if (error) {
+      alert("Gagal menghapus produk: " + error.message);
+      return false;
+    }
+
+    setProducts(prev => prev.filter(p => p.id !== id));
+    setStocks(prev => prev.filter(s => s.productId !== id));
+    setProductionPlans(prev => prev.filter(pl => pl.product_id !== id));
+    setPreOrders(prev => prev.filter(po => po.productId !== id));
+    setProductionLogs(prev => prev.filter(log => log.productId !== id));
+    setGlobalStockLogs(prev => prev.filter(log => log.productId !== id));
+    setStockTransfers(prev => prev.filter(tr => tr.productId !== id));
+    return true;
   };
 
-  // Stock Mutations
+  // Stock Mutations (with Backdate Audit & Stock Opname Cut-Off)
   const addStockTransfer = async (transfer: Omit<StockTransfer, "id">) => {
-    const currentStock = stocks.find(s => s.productId === transfer.productId)?.quantityActual || 0;
-    
-    if (transfer.quantity > currentStock) {
-        throw new Error(`Stok gudang tidak mencukupi! (Sisa stok: ${currentStock})`);
+    const todayStr = format(new Date(), "yyyy-MM-dd");
+    const transactionDate = transfer.date ? transfer.date.slice(0, 10) : todayStr;
+    const isBackdated = transfer.isBackdated ?? transactionDate < todayStr;
+    const backdateReason = isBackdated ? (transfer.backdateReason || "").trim() : "";
+
+    if (transactionDate > todayStr) {
+      throw new Error("Tanggal transaksi tidak boleh di masa depan.");
+    }
+    if (isBackdated && !backdateReason) {
+      throw new Error("Alasan backdate wajib diisi untuk mutasi tanggal lampau.");
     }
 
     const locId = locations.find(l => l.name === transfer.destination)?.id;
+    const productIdInt = parseInt(transfer.productId);
+    const destLocIdInt = locId ? parseInt(locId) : null;
 
-    const { data: mutData, error: mutError } = await supabase.from('stock_mutations').insert([{
-        product_id: parseInt(transfer.productId),
+    // 1. Try atomic Supabase RPC first
+    let mutData: any = null;
+    const { data: rpcData, error: rpcError } = await supabase.rpc('create_stock_mutation_with_cutoff', {
+      p_product_id: productIdInt,
+      p_type: 'Kirim ke Cabang',
+      p_qty: transfer.quantity,
+      p_destination_location_id: destLocIdInt,
+      p_notes: `Transfer stok ke ${transfer.destination}`,
+      p_created_by: currentUser?.id || null,
+      p_transaction_date: transactionDate,
+      p_backdate_reason: isBackdated ? backdateReason : null,
+    });
+
+    if (!rpcError && rpcData) {
+      mutData = rpcData;
+    } else if (rpcError && !String(rpcError.code).includes('PGRST202') && !rpcError.message?.includes('does not exist')) {
+      throw new Error(rpcError.message);
+    } else {
+      // Fallback if SQL RPC has not been executed yet in Supabase
+      const matchingOpnames = productionLogs.filter(
+        l =>
+          l.productId === transfer.productId &&
+          (!locId || l.subLocation === transfer.destination)
+      );
+      const lastOpnameDate = matchingOpnames.reduce<string | null>(
+        (max, l) => (!max || l.date > max ? l.date : max),
+        null
+      );
+      const affectsCurrentStock = !lastOpnameDate || transactionDate > lastOpnameDate;
+      const currentStock = stocks.find(s => s.productId === transfer.productId)?.quantityActual || 0;
+
+      if (affectsCurrentStock && transfer.quantity > currentStock) {
+        throw new Error(`Stok gudang tidak mencukupi! (Sisa stok: ${currentStock})`);
+      }
+
+      const { data: inserted, error: mutError } = await supabase.from('stock_mutations').insert([{
+        product_id: productIdInt,
         type: 'Kirim ke Cabang',
         qty: transfer.quantity,
-        destination_location_id: locId ? parseInt(locId) : null,
+        destination_location_id: destLocIdInt,
         notes: `Transfer stok ke ${transfer.destination}`,
-        created_by: currentUser?.id
-    }]).select().single();
+        created_by: currentUser?.id,
+        transaction_date: transactionDate,
+        is_backdated: isBackdated,
+        backdate_reason: isBackdated ? backdateReason : null,
+        affects_current_stock: affectsCurrentStock,
+      }]).select().single();
 
-    if (mutError) throw new Error(mutError.message);
-    if (mutData) {
-        const newTransfer = { ...transfer, id: mutData.id.toString(), date: mutData.created_at.split('T')[0] };
-        setStockTransfers([newTransfer, ...stockTransfers]);
-        
-        setGlobalStockLogs([{
-          id: mutData.id.toString(),
-          date: mutData.created_at.split('T')[0],
-          productId: transfer.productId,
-          type: 'out',
-          quantity: transfer.quantity,
-          description: `Transfer stok ke ${transfer.destination}`
-        }, ...globalStockLogs]);
+      if (mutError) throw new Error(mutError.message);
+      mutData = inserted;
 
+      if (affectsCurrentStock) {
         await updateStock(transfer.productId, currentStock - transfer.quantity);
+      }
+    }
+
+    if (mutData) {
+      const resolvedDate = mutData.transaction_date || transactionDate;
+      const resolvedAffects = mutData.affects_current_stock !== false;
+      const newTransfer: StockTransfer = {
+        ...transfer,
+        id: mutData.id.toString(),
+        date: resolvedDate,
+        createdAt: mutData.created_at,
+        isBackdated: Boolean(mutData.is_backdated ?? isBackdated),
+        backdateReason: mutData.backdate_reason || (isBackdated ? backdateReason : undefined),
+        affectsCurrentStock: resolvedAffects,
+      };
+      setStockTransfers(prev => [newTransfer, ...prev]);
+
+      setGlobalStockLogs(prev => [{
+        id: mutData.id.toString(),
+        date: resolvedDate,
+        productId: transfer.productId,
+        type: 'out',
+        quantity: transfer.quantity,
+        description: `Transfer stok ke ${transfer.destination}`,
+        createdAt: mutData.created_at,
+        isBackdated: Boolean(mutData.is_backdated ?? isBackdated),
+        backdateReason: mutData.backdate_reason || (isBackdated ? backdateReason : undefined),
+        affectsCurrentStock: resolvedAffects,
+      }, ...prev]);
+
+      if (!rpcError && resolvedAffects) {
+        // Refresh local stock state to mirror atomic RPC update
+        const { data: freshStock } = await supabase
+          .from('global_stocks')
+          .select('*')
+          .eq('product_id', productIdInt)
+          .maybeSingle();
+        if (freshStock) {
+          setStocks(prev => prev.map(s => s.productId === transfer.productId ? {
+            ...s,
+            quantityActual: freshStock.qty_gudang,
+            lastUpdated: freshStock.updated_at
+          } : s));
+        }
+      }
     }
   };
 
@@ -1162,6 +1390,17 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
     if (batchData.length === 0) return;
 
     const date = batchData[0].date;
+    const todayStr = format(new Date(), "yyyy-MM-dd");
+    const isBackdated = Boolean(batchData[0].isBackdated ?? date < todayStr);
+    const backdateReason = isBackdated ? (batchData[0].backdateReason || "").trim() : "";
+
+    if (date > todayStr) {
+      throw new Error("Tanggal Stock Opname tidak boleh di masa depan.");
+    }
+    if (isBackdated && !backdateReason) {
+      throw new Error("Alasan backdate wajib diisi untuk Stock Opname tanggal lampau.");
+    }
+
     const canal = batchData[0].canal;
     const subLocation = batchData[0].subLocation;
 
@@ -1172,6 +1411,10 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
 
     let totalGross = 0;
     const newLogs: ProductionLog[] = [];
+    const batchId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `batch-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
     // Proses seluruh opname secara berurutan (Pseudo-Transaction)
     for (const item of batchData) {
@@ -1182,7 +1425,11 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
       totalGross += item.sold * unitPrice;
 
       const payload = {
+        batch_id: batchId,
         date: item.date,
+        transaction_date: item.date,
+        is_backdated: isBackdated,
+        backdate_reason: isBackdated ? backdateReason : null,
         channel_id: parseInt(channelObj.id),
         location_id: locationObj ? parseInt(locationObj.id) : null,
         product_id: parseInt(item.productId),
@@ -1196,9 +1443,11 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
       };
 
       let newLogId = item.logId;
+      let createdAt: string | undefined = undefined;
 
       if (item.logId && !item.logId.startsWith('log')) {
-         await supabase.from('stock_opnames').update(payload).eq('id', item.logId);
+         const { data } = await supabase.from('stock_opnames').update(payload).eq('id', item.logId).select().single();
+         if (data) createdAt = data.created_at;
       } else {
          let query = supabase.from('stock_opnames')
            .select('id').eq('date', item.date).eq('channel_id', parseInt(channelObj.id))
@@ -1210,11 +1459,15 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
          const { data: existing } = await query.maybeSingle();
 
          if (existing) {
-           await supabase.from('stock_opnames').update(payload).eq('id', existing.id);
+           const { data } = await supabase.from('stock_opnames').update(payload).eq('id', existing.id).select().single();
            newLogId = existing.id.toString();
+           if (data) createdAt = data.created_at;
          } else {
            const { data } = await supabase.from('stock_opnames').insert([payload]).select().single();
-           if (data) newLogId = data.id.toString();
+           if (data) {
+             newLogId = data.id.toString();
+             createdAt = data.created_at;
+           }
          }
       }
 
@@ -1229,21 +1482,46 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
         realWaste: item.realWaste,
         reusableWaste: item.reusableWaste,
         hppSnapshot: product?.hpp || 0,
-        priceSnapshot: unitPrice
+        priceSnapshot: unitPrice,
+        createdAt: createdAt || new Date().toISOString(),
+        isBackdated,
+        backdateReason: isBackdated ? backdateReason : undefined,
+        batchId
       });
     }
 
-    // Insert ke tabel financial_records HANYA SEKALI setelah semua opname berhasil
+    // Sinkronisasi pemasukan otomatis di financial_records (hapus duplikat lama dulu agar 100% idempotent)
+    const opnameNote = `Pemasukan otomatis dari Opname Stand ${subLocation || canal}`;
+    let deleteIncomeQuery = supabase
+      .from('financial_records')
+      .delete()
+      .eq('type', 'Pemasukan')
+      .eq('category', 'Penjualan')
+      .eq('transaction_date', date)
+      .eq('notes', opnameNote);
+
+    if (locationObj) deleteIncomeQuery = deleteIncomeQuery.eq('location_id', parseInt(locationObj.id));
+    else deleteIncomeQuery = deleteIncomeQuery.is('location_id', null);
+
+    await deleteIncomeQuery;
+
     if (totalGross > 0) {
-      await supabase.from('financial_records').insert([{
+      const { error: incomeError } = await supabase.from('financial_records').insert([{
+        batch_id: batchId,
         type: 'Pemasukan',
         category: 'Penjualan',
         amount: totalGross,
         location_id: locationObj ? parseInt(locationObj.id) : null,
-        notes: `Pemasukan otomatis dari Opname Stand ${subLocation || canal}`,
+        notes: opnameNote,
         recorded_at: new Date().toISOString(),
+        transaction_date: date,
+        is_backdated: isBackdated,
+        backdate_reason: isBackdated ? backdateReason : null,
         created_by: currentUser?.id
       }]);
+      if (incomeError && incomeError.code !== '23505') {
+        throw new Error(`Opname tersimpan, tetapi gagal memperbarui pemasukan otomatis: ${incomeError.message}`);
+      }
     }
 
     // Update Local State
@@ -1261,7 +1539,207 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
     });
     
     // Auto-refresh untuk menarik ulang semua data transaksi
-    refreshData();
+    await refreshData();
+  };
+
+  const updateOpnameItem = async (params: {
+    logId: string;
+    sold: number;
+    realWaste: number;
+    reusableWaste: number;
+  }) => {
+    const oldItem = productionLogs.find(l => l.id === params.logId);
+    if (!oldItem) {
+      throw new Error("Data baris opname tidak ditemukan.");
+    }
+
+    const assigned = oldItem.morningProduction || 0;
+    const totalInput = params.sold + params.realWaste + params.reusableWaste;
+    if (params.sold < 0 || params.realWaste < 0 || params.reusableWaste < 0) {
+      throw new Error("Nilai tidak boleh negatif.");
+    }
+    if (totalInput !== assigned) {
+      throw new Error(
+        `Total (Terjual + Basi/Loss + Retur = ${totalInput}) harus sama persis dengan Stok Live (${assigned} pcs).`
+      );
+    }
+
+    // 1. Update baris stock_opnames terkait
+    const { error: updateErr } = await supabase
+      .from('stock_opnames')
+      .update({
+        sold_qty: params.sold,
+        real_waste: params.realWaste,
+        reusable_waste: params.reusableWaste,
+      })
+      .eq('id', parseInt(params.logId, 10));
+
+    if (updateErr) {
+      throw new Error("Gagal memperbarui data opname: " + updateErr.message);
+    }
+
+    // 2. Hitung ulang total pemasukan otomatis untuk sesi opname ini
+    const channelObj = channels.find(c => c.name === oldItem.canal);
+    const locationObj = oldItem.subLocation
+      ? locations.find(l => l.name === oldItem.subLocation)
+      : null;
+
+    const sessionItems = productionLogs.filter(l =>
+      oldItem.batchId
+        ? l.batchId === oldItem.batchId
+        : l.date === oldItem.date &&
+          l.canal === oldItem.canal &&
+          (l.subLocation || "") === (oldItem.subLocation || "")
+    );
+
+    const newTotalGross = sessionItems.reduce((sum, item) => {
+      const effectiveSold = item.id === params.logId ? params.sold : item.soldQuantity;
+      const product = products.find(p => p.id === item.productId);
+      const unitPrice =
+        item.priceSnapshot ??
+        (channelObj ? product?.prices?.[channelObj.id] : undefined) ??
+        product?.price ??
+        0;
+      return sum + effectiveSold * unitPrice;
+    }, 0);
+
+    const opnameNote = `Pemasukan otomatis dari Opname Stand ${oldItem.subLocation || oldItem.canal}`;
+
+    // 3. Sinkronisasi nominal pemasukan otomatis di tabel financial_records
+    if (oldItem.batchId) {
+      const { data: existingIncomes } = await supabase
+        .from('financial_records')
+        .select('id')
+        .eq('batch_id', oldItem.batchId);
+
+      if (newTotalGross > 0) {
+        if (existingIncomes && existingIncomes.length > 0) {
+          const { error: incErr } = await supabase
+            .from('financial_records')
+            .update({ amount: newTotalGross })
+            .eq('batch_id', oldItem.batchId);
+          if (incErr) throw new Error("Opname diperbarui, tetapi gagal sinkronisasi keuangan: " + incErr.message);
+        } else {
+          const { error: insErr } = await supabase
+            .from('financial_records')
+            .insert([{
+              batch_id: oldItem.batchId,
+              type: 'Pemasukan',
+              category: 'Penjualan',
+              amount: newTotalGross,
+              location_id: locationObj ? parseInt(locationObj.id, 10) : null,
+              notes: opnameNote,
+              recorded_at: new Date().toISOString(),
+              transaction_date: oldItem.date,
+              is_backdated: Boolean(oldItem.isBackdated),
+              backdate_reason: oldItem.backdateReason || null,
+              created_by: currentUser?.id,
+            }]);
+          if (insErr) throw new Error("Opname diperbarui, tetapi gagal membuat pemasukan otomatis: " + insErr.message);
+        }
+      } else if (existingIncomes && existingIncomes.length > 0) {
+        await supabase.from('financial_records').delete().eq('batch_id', oldItem.batchId);
+      }
+    } else {
+      let incomeQuery = supabase
+        .from('financial_records')
+        .select('id')
+        .eq('type', 'Pemasukan')
+        .eq('category', 'Penjualan')
+        .eq('transaction_date', oldItem.date)
+        .eq('notes', opnameNote);
+      if (locationObj) incomeQuery = incomeQuery.eq('location_id', parseInt(locationObj.id, 10));
+      else incomeQuery = incomeQuery.is('location_id', null);
+
+      const { data: existingIncomes } = await incomeQuery;
+      if (newTotalGross > 0) {
+        if (existingIncomes && existingIncomes.length > 0) {
+          await supabase
+            .from('financial_records')
+            .update({ amount: newTotalGross })
+            .eq('id', existingIncomes[0].id);
+        } else {
+          await supabase.from('financial_records').insert([{
+            type: 'Pemasukan',
+            category: 'Penjualan',
+            amount: newTotalGross,
+            location_id: locationObj ? parseInt(locationObj.id, 10) : null,
+            notes: opnameNote,
+            recorded_at: new Date().toISOString(),
+            transaction_date: oldItem.date,
+            is_backdated: Boolean(oldItem.isBackdated),
+            backdate_reason: oldItem.backdateReason || null,
+            created_by: currentUser?.id,
+          }]);
+        }
+      } else if (existingIncomes && existingIncomes.length > 0) {
+        await supabase.from('financial_records').delete().eq('id', existingIncomes[0].id);
+      }
+    }
+
+    await refreshData();
+  };
+
+  const deleteOpnameSession = async (date: string, canal: string, subLocation: string, batchId?: string) => {
+    const channelObj = channels.find(c => c.name === canal);
+    const locationObj = subLocation ? locations.find(l => l.name === subLocation) : null;
+
+    if (!channelObj && !batchId) {
+      throw new Error("Kanal opname tidak ditemukan.");
+    }
+
+    // 1. Hapus seluruh baris stock_opnames dalam sesi/batch tersebut
+    if (batchId) {
+      const { error: opnameErr } = await supabase
+        .from('stock_opnames')
+        .delete()
+        .eq('batch_id', batchId);
+      if (opnameErr) {
+        throw new Error("Gagal menghapus sesi stock opname: " + opnameErr.message);
+      }
+
+      // 2. Hapus transaksi pemasukan otomatis dengan batch_id yang sama
+      const { error: incomeByBatchErr } = await supabase
+        .from('financial_records')
+        .delete()
+        .eq('batch_id', batchId);
+      if (incomeByBatchErr) {
+        throw new Error("Sesi opname terhapus, tetapi gagal menghapus pemasukan otomatis terkait: " + incomeByBatchErr.message);
+      }
+    } else if (channelObj) {
+      let deleteOpnameQuery = supabase
+        .from('stock_opnames')
+        .delete()
+        .eq('date', date)
+        .eq('channel_id', parseInt(channelObj.id));
+
+      if (locationObj) deleteOpnameQuery = deleteOpnameQuery.eq('location_id', parseInt(locationObj.id));
+      else deleteOpnameQuery = deleteOpnameQuery.is('location_id', null);
+
+      const { error: opnameErr } = await deleteOpnameQuery;
+      if (opnameErr) {
+        throw new Error("Gagal menghapus stock opname: " + opnameErr.message);
+      }
+
+      const opnameNote = `Pemasukan otomatis dari Opname Stand ${subLocation || canal}`;
+      let deleteIncomeQuery = supabase
+        .from('financial_records')
+        .delete()
+        .eq('type', 'Pemasukan')
+        .eq('category', 'Penjualan')
+        .eq('transaction_date', date)
+        .eq('notes', opnameNote);
+
+      if (locationObj) deleteIncomeQuery = deleteIncomeQuery.eq('location_id', parseInt(locationObj.id));
+      else deleteIncomeQuery = deleteIncomeQuery.is('location_id', null);
+
+      const { error: incomeErr } = await deleteIncomeQuery;
+      if (incomeErr) {
+        throw new Error("Opname terhapus, tetapi gagal menghapus pemasukan otomatis terkait: " + incomeErr.message);
+      }
+    }
+
+    await refreshData();
   };
 
   const saveOpname = async (logId: string | undefined, date: string, productId: string, canal: string, subLocation: string, sold: number, realWaste: number, reusableWaste: number, assigned: number) => {
@@ -1413,10 +1891,10 @@ export const DataProvider = ({ children }: { children: ReactNode }) => {
   const value = {
       products, stocks, transactions, preOrders, productionLogs, channels, locations, pricings,
       globalStockLogs, stockTransfers, rawMaterials, rawMaterialLogs, productionPlans,
-      addTransaction, updateStock, addPreOrder, updatePreOrderStatus,
+      addTransaction, updateTransaction, deleteTransaction, updateStock, addPreOrder, updatePreOrderStatus,
       addProduct, updateProduct, deleteProduct,
       addChannel, updateChannel, deleteChannel, addLocation, updateLocation, deleteLocation,
-      addGlobalStockLog, addStockTransfer, saveOpnamesBatch, saveProductionPlans, saveOpname,
+      addGlobalStockLog, addStockTransfer, saveOpnamesBatch, updateOpnameItem, deleteOpnameSession, saveProductionPlans, saveOpname,
       addRawMaterial, updateRawMaterial, deleteRawMaterial, addRawMaterialLog,
       fetchUserProfile, updateUserProfile,
       promoBanners, addPromoBanner, updatePromoBanner, deletePromoBanner,

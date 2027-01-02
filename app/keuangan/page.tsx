@@ -1,12 +1,14 @@
 "use client";
 
 import React, { useState, useMemo, useEffect } from "react";
-import { useData } from "../context/DataContext";
-import { PlusCircle, MinusCircle, Wallet, History, Download, Filter, ChevronLeft, ChevronRight } from "lucide-react";
+import { useData, Transaction } from "../context/DataContext";
+import { PlusCircle, MinusCircle, Wallet, History, Download, Filter, ChevronLeft, ChevronRight, Lock, Pencil, Trash2, X } from "lucide-react";
 import { startOfMonth, isSameDay, eachDayOfInterval, startOfDay, endOfDay, format as formatDate } from "date-fns";
 import Slider from 'rc-slider';
 import 'rc-slider/assets/index.css';
-import { showSuccess, showError } from "../utils/alert";
+import { showSuccess, showError, confirmAction } from "../utils/alert";
+import BackdateFields, { getTodayDateStr } from "../components/BackdateFields";
+import BackdateBadge from "../components/BackdateBadge";
 
 const DEFAULT_EXPENSE_CATEGORIES = [
   "Operasional",
@@ -26,7 +28,7 @@ const getDisplayLocation = (location?: string) => {
 };
 
 export default function KeuanganPage() {
-  const { transactions, addTransaction, channels, locations } = useData();
+  const { transactions, addTransaction, updateTransaction, deleteTransaction, channels, locations } = useData();
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("");
   const [isCustomCategory, setIsCustomCategory] = useState(false);
@@ -34,8 +36,22 @@ export default function KeuanganPage() {
   const [customCategories, setCustomCategories] = useState<string[]>([]);
   const [selectedChannelLoc, setSelectedChannelLoc] = useState("");
   const [description, setDescription] = useState("");
+  const [transactionDate, setTransactionDate] = useState(getTodayDateStr);
+  const [backdateReason, setBackdateReason] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [type] = useState<"expense">("expense");
+
+  // Edit Pengeluaran Modal States
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [editAmount, setEditAmount] = useState("");
+  const [editCategory, setEditCategory] = useState("");
+  const [editChannelLoc, setEditChannelLoc] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [isUpdatingTx, setIsUpdatingTx] = useState(false);
+  const [deletingTxId, setDeletingTxId] = useState<string | null>(null);
+
+  const todayStr = getTodayDateStr();
+  const isBackdatedInput = Boolean(transactionDate) && transactionDate < todayStr;
 
   useEffect(() => {
     try {
@@ -190,7 +206,9 @@ export default function KeuanganPage() {
         description,
         locationId,
         location: locationName,
-        date: new Date().toISOString()
+        date: transactionDate,
+        isBackdated: isBackdatedInput,
+        backdateReason: isBackdatedInput ? backdateReason.trim() : undefined,
       });
 
       const exists = expenseCategories.some(c => c.toLowerCase() === finalCategory.toLowerCase());
@@ -210,6 +228,8 @@ export default function KeuanganPage() {
       setIsCustomCategory(false);
       setSelectedChannelLoc("");
       setDescription("");
+      setTransactionDate(getTodayDateStr());
+      setBackdateReason("");
       setCurrentPage(1);
       showSuccess("Pengeluaran Disimpan!", `${finalCategory} sebesar ${formatCurrency(parseInt(amount, 10))} berhasil dicatat.`);
     } catch (err: any) {
@@ -221,6 +241,89 @@ export default function KeuanganPage() {
 
   const formatCurrency = (val: number) => {
     return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(val);
+  };
+
+  const resolveLocationFromSelect = (selectVal: string): { locationId?: string; locationName: string } => {
+    let locationId: string | undefined = undefined;
+    let locationName = UMUM_PUSAT_LABEL;
+
+    if (selectVal.startsWith("loc:")) {
+      const loc = locations.find(l => l.id === selectVal.slice(4));
+      if (loc) {
+        locationId = loc.id;
+        locationName = loc.name;
+      }
+    } else if (selectVal.startsWith("ch:")) {
+      const ch = channels.find(c => c.id === selectVal.slice(3));
+      if (ch) {
+        const matchedLoc = locations.find(l => l.name.toLowerCase() === ch.name.toLowerCase());
+        if (matchedLoc) {
+          locationId = matchedLoc.id;
+          locationName = matchedLoc.name;
+        } else {
+          locationName = ch.name;
+        }
+      }
+    }
+    return { locationId, locationName };
+  };
+
+  const openEditTxModal = (t: Transaction) => {
+    setEditingTx(t);
+    setEditAmount(String(t.amount));
+    setEditCategory(t.category || "");
+    setEditDescription(t.description || "");
+    if (t.locationId) {
+      setEditChannelLoc(`loc:${t.locationId}`);
+    } else if (t.location && t.location !== UMUM_PUSAT_LABEL) {
+      const matchedLoc = locations.find(l => l.name.toLowerCase() === t.location!.toLowerCase());
+      const matchedCh = channels.find(c => c.name.toLowerCase() === t.location!.toLowerCase());
+      if (matchedLoc) setEditChannelLoc(`loc:${matchedLoc.id}`);
+      else if (matchedCh) setEditChannelLoc(`ch:${matchedCh.id}`);
+      else setEditChannelLoc("");
+    } else {
+      setEditChannelLoc("");
+    }
+  };
+
+  const handleSaveEditTx = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTx || !editAmount || !editCategory.trim()) return;
+    setIsUpdatingTx(true);
+    try {
+      const { locationId, locationName } = resolveLocationFromSelect(editChannelLoc);
+      await updateTransaction(editingTx.id, {
+        amount: parseInt(editAmount, 10),
+        category: editCategory.trim(),
+        description: editDescription,
+        locationId,
+        location: locationName,
+      });
+      showSuccess("Pengeluaran Diperbarui!", `Perubahan pada ${editCategory.trim()} telah disimpan.`);
+      setEditingTx(null);
+    } catch (err: any) {
+      showError("Gagal Memperbarui", err?.message || "Terjadi kesalahan saat menyimpan perubahan.");
+    } finally {
+      setIsUpdatingTx(false);
+    }
+  };
+
+  const handleDeleteTx = async (t: Transaction) => {
+    const confirmed = await confirmAction(
+      "Hapus Pengeluaran?",
+      `Hapus pengeluaran "${t.category}" sebesar ${formatCurrency(t.amount)} (${formatDate(new Date(t.date), "dd MMM yyyy")})? Tindakan ini tidak dapat dibatalkan.`
+    );
+    if (!confirmed) return;
+
+    setDeletingTxId(t.id);
+    try {
+      await deleteTransaction(t.id);
+      showSuccess("Terhapus!", "Transaksi pengeluaran berhasil dihapus.");
+    } catch (err: any) {
+      showError("Gagal Menghapus", err?.message || "Terjadi kesalahan saat menghapus pengeluaran.");
+    } finally {
+      setDeletingTxId(null);
+    }
   };
 
   const channelFilterLabel = useMemo(() => {
@@ -465,6 +568,14 @@ export default function KeuanganPage() {
           </h3>
 
           <form onSubmit={handleSubmit} className="space-y-5">
+            <BackdateFields
+              compact
+              label="Tanggal Transaksi"
+              transactionDate={transactionDate}
+              onTransactionDateChange={setTransactionDate}
+              backdateReason={backdateReason}
+              onBackdateReasonChange={setBackdateReason}
+            />
             <div>
               <label className="block text-[11px] font-medium text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Nominal (Rp)</label>
               <input 
@@ -557,7 +668,7 @@ export default function KeuanganPage() {
             </div>
             <button 
               type="submit" 
-              disabled={isSubmitting}
+              disabled={isSubmitting || (isBackdatedInput && !backdateReason.trim())}
               className="w-full py-4 rounded-2xl font-bold text-white uppercase tracking-widest transition-all transform hover:scale-[1.02] shadow-xl bg-red-500 shadow-red-500/20 disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {isSubmitting ? "Menyimpan..." : "Simpan Pengeluaran"}
@@ -595,12 +706,20 @@ export default function KeuanganPage() {
                   <th className="p-5">Sumber / Lokasi</th>
                   <th className="p-5">Keterangan</th>
                   <th className="p-5 text-right">Nominal</th>
+                  <th className="p-5 text-center w-28">Aksi</th>
                 </tr>
               </thead>
               <tbody>
                 {paginatedData.length > 0 ? paginatedData.map((t) => (
                   <tr key={t.id} className="border-b border-slate-50 hover:bg-slate-50/50 transition-colors group">
-                    <td className="p-5 text-sm font-normal text-slate-700">{formatDate(new Date(t.date), "dd MMM yyyy")}</td>
+                    <td className="p-5 text-sm font-normal text-slate-700">
+                      <div>{formatDate(new Date(t.date), "dd MMM yyyy")}</div>
+                      <BackdateBadge
+                        isBackdated={t.isBackdated}
+                        backdateReason={t.backdateReason}
+                        createdAt={t.createdAt}
+                      />
+                    </td>
                     <td className="p-5">
                       <div className="flex flex-col gap-1">
                         <span className={`w-fit px-3 py-0.5 rounded-full text-[9px] font-bold uppercase ${t.type === "income" ? "bg-emerald-50 text-emerald-600 border border-emerald-100" : "bg-red-50 text-red-600 border border-red-100"}`}>
@@ -613,10 +732,40 @@ export default function KeuanganPage() {
                     <td className={`p-5 text-right font-medium text-sm ${t.type === "income" ? "text-emerald-500" : "text-red-500"}`}>
                       {t.type === "income" ? "+" : "-"}{formatCurrency(t.amount)}
                     </td>
+                    <td className="p-5 text-center">
+                      {t.type === "income" ? (
+                        <span
+                          title="Terkunci (Pemasukan otomatis dari Opname). Untuk membatalkan, gunakan Void Sesi di halaman Stock Opname."
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-slate-100 text-slate-400 cursor-not-allowed"
+                        >
+                          <Lock size={14} />
+                        </span>
+                      ) : (
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditTxModal(t)}
+                            title="Edit Pengeluaran"
+                            className="p-2 rounded-xl text-blue-500 hover:bg-blue-50 transition-colors"
+                          >
+                            <Pencil size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingTxId === t.id}
+                            onClick={() => handleDeleteTx(t)}
+                            title="Hapus Pengeluaran"
+                            className="p-2 rounded-xl text-red-500 hover:bg-red-50 transition-colors disabled:opacity-50"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      )}
+                    </td>
                   </tr>
                 )) : (
                   <tr>
-                    <td colSpan={4} className="p-20 text-center text-slate-400 font-normal italic">Tidak ada transaksi ditemukan.</td>
+                    <td colSpan={5} className="p-20 text-center text-slate-400 font-normal italic">Tidak ada transaksi ditemukan.</td>
                   </tr>
                 )}
               </tbody>
@@ -660,6 +809,112 @@ export default function KeuanganPage() {
           )}
         </div>
       </div>
+
+      {/* Modal Edit Pengeluaran */}
+      {editingTx && (
+        <div
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4 z-50"
+          onClick={() => setEditingTx(null)}
+        >
+          <div
+            className="bg-white rounded-3xl w-full max-w-md shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
+              <h3 className="font-bold text-slate-800 text-base flex items-center gap-2">
+                <Pencil size={18} className="text-blue-500" /> Edit Pengeluaran
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingTx(null)}
+                className="text-slate-400 hover:text-red-500 p-1 rounded-lg transition-colors"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditTx} className="p-6 space-y-4">
+              <div className="bg-slate-50 px-4 py-2.5 rounded-xl border border-slate-100 text-xs text-slate-500">
+                Tanggal Transaksi: <b className="text-slate-700">{formatDate(new Date(editingTx.date), "dd MMM yyyy")}</b>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Nominal (Rp)</label>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={editAmount}
+                  onChange={e => setEditAmount(e.target.value)}
+                  className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-sm font-bold text-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Kategori</label>
+                <select
+                  required
+                  value={editCategory}
+                  onChange={e => setEditCategory(e.target.value)}
+                  className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-sm font-medium text-slate-700"
+                >
+                  <option value="">-- Pilih Kategori --</option>
+                  {expenseCategories.map(cat => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
+                  {editCategory && !expenseCategories.some(c => c.toLowerCase() === editCategory.toLowerCase()) && (
+                    <option value={editCategory}>{editCategory}</option>
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Kanal / Lokasi (Opsional)</label>
+                <select
+                  value={editChannelLoc}
+                  onChange={e => setEditChannelLoc(e.target.value)}
+                  className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-sm font-medium text-slate-700"
+                >
+                  <option value="">-- {UMUM_PUSAT_LABEL} --</option>
+                  {channelSelectGroups.map(({ channel, subLocs }) =>
+                    subLocs.length > 0 ? (
+                      <optgroup key={channel.id} label={channel.name}>
+                        {subLocs.map(loc => (
+                          <option key={loc.id} value={`loc:${loc.id}`}>{loc.name}</option>
+                        ))}
+                      </optgroup>
+                    ) : (
+                      <option key={channel.id} value={`ch:${channel.id}`}>{channel.name}</option>
+                    )
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Keterangan</label>
+                <textarea
+                  rows={3}
+                  value={editDescription}
+                  onChange={e => setEditDescription(e.target.value)}
+                  className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none text-sm text-slate-600"
+                  placeholder="Detail transaksi..."
+                />
+              </div>
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingTx(null)}
+                  className="flex-1 py-3 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl font-bold text-sm transition-colors"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingTx}
+                  className="flex-1 py-3 bg-primary hover:bg-primary/90 text-white rounded-xl font-bold text-sm shadow-md shadow-primary/20 transition-all disabled:opacity-50"
+                >
+                  {isUpdatingTx ? "Menyimpan..." : "Simpan Perubahan"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

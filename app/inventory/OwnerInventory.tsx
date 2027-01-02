@@ -1,14 +1,31 @@
 "use client";
 
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { useData } from "../context/DataContext";
-import { Search, Save, PackageSearch, AlertTriangle, RefreshCcw } from "lucide-react";
+import { Search, Save, PackageSearch, AlertTriangle, RefreshCcw, Trash2, Eye, X, Lock, Pencil, Check } from "lucide-react";
 import { format } from "date-fns";
 import { confirmAction, showSuccess, showError } from "../utils/alert";
+import BackdateFields, { getTodayDateStr } from "../components/BackdateFields";
+import BackdateBadge from "../components/BackdateBadge";
 
 export default function OwnerInventory() {
-  const { products, productionLogs, saveOpnamesBatch, channels, locations, stockTransfers, globalStockLogs } = useData();
-  const todayStr = format(new Date(), "yyyy-MM-dd");
+  const { products, productionLogs, saveOpnamesBatch, updateOpnameItem, deleteOpnameSession, channels, locations, stockTransfers, globalStockLogs } = useData();
+  const todayStr = getTodayDateStr();
+
+  const [transactionDate, setTransactionDate] = useState<string>(todayStr);
+  const [backdateReason, setBackdateReason] = useState<string>("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [voidingKey, setVoidingKey] = useState<string | null>(null);
+  const [detailSessionKey, setDetailSessionKey] = useState<string | null>(null);
+  const [editingLogId, setEditingLogId] = useState<string | null>(null);
+  const [editRowForm, setEditRowForm] = useState<{ sold: string; realWaste: string; reusableWaste: string }>({
+    sold: "0",
+    realWaste: "0",
+    reusableWaste: "0",
+  });
+  const [isSavingRowEdit, setIsSavingRowEdit] = useState(false);
+  const isSubmittingRef = useRef(false);
+  const isBackdated = Boolean(transactionDate) && transactionDate < todayStr;
 
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
   const [selectedLocationId, setSelectedLocationId] = useState<string>("");
@@ -31,12 +48,12 @@ export default function OwnerInventory() {
     if (!locationNameToMatch) return stocks;
 
     stockTransfers.forEach(transfer => {
-      if (transfer.date === todayStr && transfer.destination === locationNameToMatch) {
+      if (transfer.date === transactionDate && transfer.destination === locationNameToMatch) {
         stocks[transfer.productId] = (stocks[transfer.productId] || 0) + transfer.quantity;
       }
     });
     return stocks;
-  }, [stockTransfers, todayStr, locationNameToMatch]);
+  }, [stockTransfers, transactionDate, locationNameToMatch]);
 
   // Calculate global stocks for "Cek Gudang"
   const globalStocks = useMemo(() => {
@@ -59,7 +76,7 @@ export default function OwnerInventory() {
     products.forEach(p => {
       const log = productionLogs.find(l => 
         l.productId === p.id && 
-        l.date === todayStr && 
+        l.date === transactionDate && 
         l.canal === canalName && 
         (selectedChannel?.hasSubLocation ? l.subLocation === subLocationName : true)
       );
@@ -70,7 +87,7 @@ export default function OwnerInventory() {
       };
     });
     setInputData(initialData);
-  }, [products, productionLogs, todayStr, selectedChannelId, selectedLocationId, selectedChannel, canalName, subLocationName]);
+  }, [products, productionLogs, transactionDate, selectedChannelId, selectedLocationId, selectedChannel, canalName, subLocationName]);
 
   const handleInputChange = (productId: string, field: "sold" | "realWaste" | "reusableWaste", value: string) => {
     setInputData(prev => ({
@@ -83,8 +100,15 @@ export default function OwnerInventory() {
   };
 
   const handleBulkSave = async () => {
+    if (isSubmittingRef.current || isSubmitting || isAlreadyOpnamed) return;
+
     if (!selectedChannelId || (selectedChannel?.hasSubLocation && !selectedLocationId)) {
       alert("Pilih kanal dan lokasi terlebih dahulu!");
+      return;
+    }
+
+    if (isBackdated && !backdateReason.trim()) {
+      showError("Alasan Wajib Diisi", "Silakan isi alasan backdate sebelum menyimpan Stock Opname tanggal lampau.");
       return;
     }
 
@@ -118,6 +142,9 @@ export default function OwnerInventory() {
     );
 
     if (isConfirmed) {
+      if (isSubmittingRef.current) return;
+      isSubmittingRef.current = true;
+      setIsSubmitting(true);
       try {
         const batchData = [];
 
@@ -132,24 +159,188 @@ export default function OwnerInventory() {
             
             const logId = productionLogs.find(l => 
               l.productId === productId && 
-              l.date === todayStr && 
+              l.date === transactionDate && 
               l.canal === canalName && 
               l.subLocation === subLocationName
             )?.id;
 
             batchData.push({
-               logId, date: todayStr, productId, canal: canalName, subLocation: subLocationName, sold, realWaste: real, reusableWaste: reusable, assigned
+               logId,
+               date: transactionDate,
+               isBackdated,
+               backdateReason: isBackdated ? backdateReason.trim() : undefined,
+               productId,
+               canal: canalName,
+               subLocation: subLocationName,
+               sold,
+               realWaste: real,
+               reusableWaste: reusable,
+               assigned
             });
           }
         }
         
         await saveOpnamesBatch(batchData);
-        showSuccess("Tutup Buku Berhasil!", `Telah menyimpan opname untuk ${batchData.length} produk beserta pendataan otomatis omzet.`);
+        setBackdateReason("");
+        setSelectedChannelId(null);
+        setSelectedLocationId("");
+        showSuccess("Tutup Buku Berhasil!", `Telah menyimpan opname (${transactionDate}) untuk ${batchData.length} produk beserta pendataan otomatis omzet.`);
       } catch (err: any) {
         showError("Gagal Tutup Buku", err.message);
+      } finally {
+        isSubmittingRef.current = false;
+        setIsSubmitting(false);
       }
     }
   };
+
+  const handleVoidOpname = async (session: {
+    key: string;
+    batchId?: string;
+    date: string;
+    canal: string;
+    subLocation: string;
+    itemCount: number;
+  }) => {
+    const label = session.subLocation || session.canal;
+    const confirmed = await confirmAction(
+      "Void Sesi Stock Opname?",
+      `Seluruh ${session.itemCount} produk dalam sesi opname ${label} (${session.date}) beserta transaksi "Pemasukan otomatis dari Opname" terkait di Riwayat Transaksi akan dihapus.`
+    );
+    if (!confirmed) return;
+
+    setVoidingKey(session.key);
+    try {
+      await deleteOpnameSession(session.date, session.canal, session.subLocation, session.batchId);
+      if (detailSessionKey === session.key) setDetailSessionKey(null);
+      showSuccess("Sesi Opname Dibatalkan!", `Seluruh ${session.itemCount} produk dan pemasukan otomatis terkait untuk ${label} (${session.date}) telah dihapus.`);
+    } catch (err: any) {
+      showError("Gagal Menghapus Sesi Opname", err.message);
+    } finally {
+      setVoidingKey(null);
+    }
+  };
+
+  const startEditRow = (item: { id: string; soldQuantity: number; realWaste?: number; reusableWaste?: number }) => {
+    setEditingLogId(item.id);
+    setEditRowForm({
+      sold: String(item.soldQuantity ?? 0),
+      realWaste: String(item.realWaste ?? 0),
+      reusableWaste: String(item.reusableWaste ?? 0),
+    });
+  };
+
+  const cancelEditRow = () => {
+    setEditingLogId(null);
+  };
+
+  const handleSaveEditRow = async (item: { id: string; morningProduction: number }) => {
+    const sold = parseInt(editRowForm.sold, 10) || 0;
+    const realWaste = parseInt(editRowForm.realWaste, 10) || 0;
+    const reusableWaste = parseInt(editRowForm.reusableWaste, 10) || 0;
+    const total = sold + realWaste + reusableWaste;
+
+    if (total !== item.morningProduction) {
+      showError(
+        "Jumlah Tidak Sesuai!",
+        `Total (Terjual ${sold} + Basi/Loss ${realWaste} + Retur ${reusableWaste} = ${total}) harus sama dengan Stok Live (${item.morningProduction} pcs).`
+      );
+      return;
+    }
+
+    setIsSavingRowEdit(true);
+    try {
+      await updateOpnameItem({
+        logId: item.id,
+        sold,
+        realWaste,
+        reusableWaste,
+      });
+      setEditingLogId(null);
+      showSuccess("Baris Opname Diperbarui!", "Angka opname dan pemasukan otomatis di Keuangan telah disinkronkan.");
+    } catch (err: any) {
+      showError("Gagal Menyimpan Perubahan", err?.message || "Terjadi kesalahan saat memperbarui baris opname.");
+    } finally {
+      setIsSavingRowEdit(false);
+    }
+  };
+
+  // Group productionLogs per Sesi/Batch Opname (berdasarkan batchId atau tanggal + kanal + lokasi)
+  const opnameSessions = useMemo(() => {
+    const map: Record<string, {
+      key: string;
+      batchId?: string;
+      date: string;
+      canal: string;
+      subLocation: string;
+      createdAt?: string;
+      isBackdated: boolean;
+      backdateReason?: string;
+      totalSold: number;
+      totalRealWaste: number;
+      totalReusableWaste: number;
+      totalWaste: number;
+      items: typeof productionLogs;
+    }> = {};
+
+    productionLogs.forEach(log => {
+      // Murni berdasarkan batch_id bila tersedia; fallback ke tanggal + kanal + lokasi hanya untuk data lama tanpa batch_id
+      const key = log.batchId
+        ? `batch:${log.batchId}`
+        : `legacy:${log.date}::${log.canal || ""}::${log.subLocation || ""}`;
+      if (!map[key]) {
+        map[key] = {
+          key,
+          batchId: log.batchId,
+          date: log.date,
+          canal: log.canal || "",
+          subLocation: log.subLocation || "",
+          createdAt: log.createdAt,
+          isBackdated: Boolean(log.isBackdated),
+          backdateReason: log.backdateReason,
+          totalSold: 0,
+          totalRealWaste: 0,
+          totalReusableWaste: 0,
+          totalWaste: 0,
+          items: [],
+        };
+      }
+      const s = map[key];
+      s.items.push(log);
+      s.totalSold += log.soldQuantity || 0;
+      s.totalRealWaste += log.realWaste || 0;
+      s.totalReusableWaste += log.reusableWaste || 0;
+      s.totalWaste += (log.realWaste || 0) + (log.reusableWaste || 0);
+      if (log.isBackdated) s.isBackdated = true;
+      if (!s.backdateReason && log.backdateReason) s.backdateReason = log.backdateReason;
+      if (log.createdAt && (!s.createdAt || log.createdAt > s.createdAt)) s.createdAt = log.createdAt;
+    });
+
+    return Object.values(map)
+      .sort((a, b) => {
+        const d = (b.date || "").localeCompare(a.date || "");
+        if (d !== 0) return d;
+        return (b.createdAt || "").localeCompare(a.createdAt || "");
+      })
+      .slice(0, 15);
+  }, [productionLogs]);
+
+  const activeDetailSession = useMemo(
+    () => opnameSessions.find(s => s.key === detailSessionKey) || null,
+    [opnameSessions, detailSessionKey]
+  );
+
+  // Auto-Lock check: apakah sudah ada sesi opname untuk tanggal + lokasi/kanal yang dipilih?
+  const isAlreadyOpnamed = useMemo(() => {
+    if (!selectedChannelId) return false;
+    if (selectedChannel?.hasSubLocation && !selectedLocationId) return false;
+    return productionLogs.some(
+      l =>
+        l.date === transactionDate &&
+        l.canal === canalName &&
+        (selectedChannel?.hasSubLocation ? l.subLocation === subLocationName : true)
+    );
+  }, [productionLogs, transactionDate, selectedChannelId, selectedLocationId, selectedChannel, canalName, subLocationName]);
 
   const filteredProducts = useMemo(() => {
     let result = products;
@@ -168,7 +359,7 @@ export default function OwnerInventory() {
         {/* Header & Canal Selection */}
         <div className="p-6 border-b border-gray-100 bg-gray-50/50 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <h3 className="text-xl font-bold text-gray-800">Opname (Tutup Buku): {todayStr}</h3>
+            <h3 className="text-xl font-bold text-gray-800">Opname (Tutup Buku): {transactionDate}</h3>
             <div className="flex flex-wrap gap-2 bg-white p-1 rounded-2xl border border-gray-200 shadow-sm">
               {channels.filter(c => c.status === "active").map(canal => (
                 <button
@@ -201,6 +392,17 @@ export default function OwnerInventory() {
               </select>
             </div>
           )}
+
+          {/* Backdate Date Picker */}
+          <div className="max-w-md">
+            <BackdateFields
+              label="Tanggal Hitung Fisik (Stock Opname)"
+              transactionDate={transactionDate}
+              onTransactionDateChange={setTransactionDate}
+              backdateReason={backdateReason}
+              onBackdateReasonChange={setBackdateReason}
+            />
+          </div>
         </div>
 
         {/* Input Table */}
@@ -237,6 +439,15 @@ export default function OwnerInventory() {
               </div>
             </div>
 
+            {isAlreadyOpnamed && (
+              <div className="mx-4 mt-4 flex items-start gap-3 p-4 rounded-2xl bg-slate-100 border border-slate-200 text-slate-700 text-sm animate-in fade-in duration-200">
+                <Lock size={18} className="text-slate-500 shrink-0 mt-0.5" />
+                <p className="font-medium leading-relaxed">
+                  Opname untuk <b>{locationNameToMatch}</b> pada tanggal <b>{transactionDate}</b> sudah selesai disimpan. Jika ingin menginput ulang, silakan klik tombol <b>Void Sesi</b> di Riwayat Stock Opname.
+                </p>
+              </div>
+            )}
+
             <div className="overflow-x-auto min-h-[300px]">
               {filteredProducts.length === 0 ? (
                 <div className="p-10 text-center text-gray-500 font-medium">
@@ -269,7 +480,9 @@ export default function OwnerInventory() {
                             <input 
                               type="number" min="0" max={assigned} value={inputData[product.id]?.sold || ""} 
                               onChange={e => handleInputChange(product.id, "sold", e.target.value)}
-                              className="w-20 px-2 py-2 border border-gray-200 rounded-xl text-center font-bold focus:ring-2 focus:ring-primary/50 outline-none transition-all text-base"
+                              disabled={isAlreadyOpnamed}
+                              readOnly={isAlreadyOpnamed}
+                              className={`w-20 px-2 py-2 border rounded-xl text-center font-bold outline-none transition-all text-base ${isAlreadyOpnamed ? "bg-gray-100 border-gray-200 text-gray-500 cursor-not-allowed" : "border-gray-200 focus:ring-2 focus:ring-primary/50"}`}
                               placeholder="0"
                             />
                           </td>
@@ -286,7 +499,9 @@ export default function OwnerInventory() {
                                   <input 
                                     type="number" min="0" value={inputData[product.id]?.realWaste || ""} 
                                     onChange={e => handleInputChange(product.id, "realWaste", e.target.value)}
-                                    className="w-16 px-2 py-1 border border-red-200 rounded-lg text-center font-bold text-red-600 focus:ring-2 focus:ring-red-500 outline-none text-sm"
+                                    disabled={isAlreadyOpnamed}
+                                    readOnly={isAlreadyOpnamed}
+                                    className={`w-16 px-2 py-1 border rounded-lg text-center font-bold outline-none text-sm ${isAlreadyOpnamed ? "bg-gray-100 border-gray-200 text-gray-500 cursor-not-allowed" : "border-red-200 text-red-600 focus:ring-2 focus:ring-red-500"}`}
                                     placeholder="0"
                                   />
                                 </div>
@@ -295,7 +510,9 @@ export default function OwnerInventory() {
                                   <input 
                                     type="number" min="0" value={inputData[product.id]?.reusableWaste || ""} 
                                     onChange={e => handleInputChange(product.id, "reusableWaste", e.target.value)}
-                                    className="w-16 px-2 py-1 border border-green-200 rounded-lg text-center font-bold text-green-600 focus:ring-2 focus:ring-green-500 outline-none text-sm"
+                                    disabled={isAlreadyOpnamed}
+                                    readOnly={isAlreadyOpnamed}
+                                    className={`w-16 px-2 py-1 border rounded-lg text-center font-bold outline-none text-sm ${isAlreadyOpnamed ? "bg-gray-100 border-gray-200 text-gray-500 cursor-not-allowed" : "border-green-200 text-green-600 focus:ring-2 focus:ring-green-500"}`}
                                     placeholder="0"
                                   />
                                 </div>
@@ -315,16 +532,315 @@ export default function OwnerInventory() {
             {selectedChannel?.name.toLowerCase() !== "reseller" && (
               <div className="p-8 bg-gray-50/80 border-t border-gray-100 flex justify-end">
                 <button 
+                  type="button"
                   onClick={handleBulkSave}
-                  className="bg-primary hover:bg-primary/90 text-white px-10 py-4 rounded-2xl font-black text-lg flex items-center justify-center gap-3 transition-transform transform hover:scale-[1.02] shadow-xl shadow-primary/30 w-full sm:w-auto"
+                  disabled={isAlreadyOpnamed || isSubmitting || (isBackdated && !backdateReason.trim())}
+                  className={`px-10 py-4 rounded-2xl font-black text-lg flex items-center justify-center gap-3 transition-all w-full sm:w-auto ${
+                    isAlreadyOpnamed
+                      ? "bg-gray-300 text-gray-600 cursor-not-allowed shadow-none"
+                      : "bg-primary hover:bg-primary/90 text-white transform hover:scale-[1.02] shadow-xl shadow-primary/30 disabled:opacity-50 disabled:cursor-not-allowed"
+                  }`}
                 >
-                  <Save size={24} /> Simpan Opname Akhir Hari
+                  {isAlreadyOpnamed ? (
+                    <>
+                      <Lock size={22} /> Sudah Diopname (Terkunci)
+                    </>
+                  ) : (
+                    <>
+                      <Save size={24} className={isSubmitting ? "animate-pulse" : ""} />
+                      {isSubmitting ? "Menyimpan..." : "Simpan Opname Akhir Hari"}
+                    </>
+                  )}
                 </button>
               </div>
             )}
           </>
         )}
       </div>
+
+      {/* Riwayat Stock Opname Terbaru (Grouped per Sesi/Batch) */}
+      <div className="mt-6 bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden mx-2 sm:mx-0">
+        <div className="p-5 border-b border-gray-100 bg-gray-50/50">
+          <h4 className="font-bold text-gray-800 text-base">Riwayat Stock Opname Terbaru</h4>
+          <p className="text-xs text-gray-500">Dikelompokkan per sesi/batch opname agar mudah mengecek rincian &amp; melakukan Void Sesi dalam 1 klik.</p>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-sm min-w-[640px]">
+            <thead>
+              <tr className="bg-gray-50/50 border-b border-gray-100 text-gray-500 text-xs uppercase tracking-wider">
+                <th className="p-4 font-semibold">Tanggal</th>
+                <th className="p-4 font-semibold">Lokasi / Kanal</th>
+                <th className="p-4 font-semibold text-center">Jumlah Produk</th>
+                <th className="p-4 font-semibold text-right">Total Terjual</th>
+                <th className="p-4 font-semibold text-right">Total Waste</th>
+                <th className="p-4 font-semibold text-center w-48">Aksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-50">
+              {opnameSessions.map(session => {
+                const isVoiding = voidingKey === session.key;
+                return (
+                  <tr key={session.key} className="hover:bg-gray-50/50 transition-colors">
+                    <td className="p-4 font-medium text-gray-700">
+                      <div>{session.date}</div>
+                      <BackdateBadge
+                        isBackdated={session.isBackdated}
+                        backdateReason={session.backdateReason}
+                        createdAt={session.createdAt}
+                      />
+                    </td>
+                    <td className="p-4">
+                      <p className="font-bold text-gray-800">{session.subLocation || session.canal || "-"}</p>
+                      {session.batchId && (
+                        <p className="text-[10px] font-mono text-gray-400 mt-0.5">Batch: {session.batchId.slice(0, 8)}</p>
+                      )}
+                    </td>
+                    <td className="p-4 text-center">
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-blue-50 text-blue-600 border border-blue-100">
+                        {session.items.length} Produk
+                      </span>
+                    </td>
+                    <td className="p-4 text-right font-bold text-emerald-600">{session.totalSold} pcs</td>
+                    <td className="p-4 text-right font-bold text-rose-500">{session.totalWaste} pcs</td>
+                    <td className="p-4 text-center">
+                      <div className="flex items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setDetailSessionKey(session.key)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors"
+                        >
+                          <Eye size={13} /> Detail
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isVoiding || (!session.canal && !session.batchId)}
+                          onClick={() =>
+                            handleVoidOpname({
+                              key: session.key,
+                              batchId: session.batchId,
+                              date: session.date,
+                              canal: session.canal,
+                              subLocation: session.subLocation,
+                              itemCount: session.items.length,
+                            })
+                          }
+                          title="Void seluruh produk dalam sesi ini & pemasukan otomatis terkait"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-red-50 hover:bg-red-100 text-red-600 border border-red-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <Trash2 size={13} /> {isVoiding ? "..." : "Void Sesi"}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {opnameSessions.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-gray-400">Belum ada riwayat stock opname.</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Modal Detail Sesi Opname */}
+      {activeDetailSession && (
+        <div
+          className="fixed inset-0 bg-gray-900/50 backdrop-blur-sm flex items-center justify-center p-4 z-50"
+          onClick={() => {
+            setDetailSessionKey(null);
+            setEditingLogId(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-3xl w-full max-w-3xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200 flex flex-col max-h-[85vh]"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-gray-100 bg-gray-50/50 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-gray-800 text-lg">
+                  Detail Sesi Opname: {activeDetailSession.subLocation || activeDetailSession.canal}
+                </h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Tanggal: <b>{activeDetailSession.date}</b>
+                  {activeDetailSession.batchId && (
+                    <span className="ml-2 font-mono text-gray-400">• Batch {activeDetailSession.batchId.slice(0, 8)}</span>
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDetailSessionKey(null);
+                  setEditingLogId(null);
+                }}
+                className="text-gray-400 hover:text-red-500 p-1 rounded-lg transition-colors"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto flex-1">
+              <table className="w-full text-left border-collapse text-sm min-w-[640px]">
+                <thead className="sticky top-0 bg-gray-50 text-gray-500 text-xs uppercase tracking-wider border-b border-gray-100">
+                  <tr>
+                    <th className="p-4 font-semibold">Produk</th>
+                    <th className="p-4 font-semibold text-center">Stok Live</th>
+                    <th className="p-4 font-semibold text-center">Terjual</th>
+                    <th className="p-4 font-semibold text-center">Basi/Loss</th>
+                    <th className="p-4 font-semibold text-center">Retur</th>
+                    <th className="p-4 font-semibold text-center w-36">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {activeDetailSession.items.map(item => {
+                    const product = products.find(p => p.id === item.productId);
+                    const isDup = activeDetailSession.items.filter(i => i.productId === item.productId).length > 1;
+                    const isEditing = editingLogId === item.id;
+                    const editSold = parseInt(editRowForm.sold, 10) || 0;
+                    const editReal = parseInt(editRowForm.realWaste, 10) || 0;
+                    const editRetur = parseInt(editRowForm.reusableWaste, 10) || 0;
+                    const editTotal = editSold + editReal + editRetur;
+                    const isMismatch = isEditing && editTotal !== item.morningProduction;
+
+                    return (
+                      <React.Fragment key={item.id}>
+                        <tr className={`hover:bg-gray-50/50 ${isEditing ? "bg-blue-50/40" : isDup ? "bg-amber-50/40" : ""}`}>
+                          <td className="p-4 font-bold text-gray-800">
+                            {product?.name || `Produk #${item.productId}`}
+                            {isDup && (
+                              <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-100 text-amber-700 border border-amber-200">
+                                Duplikat Lama
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-4 text-center font-semibold text-blue-600">{item.morningProduction} pcs</td>
+                          <td className="p-4 text-center font-bold text-emerald-600">
+                            {isEditing ? (
+                              <input
+                                type="number"
+                                min="0"
+                                max={item.morningProduction}
+                                value={editRowForm.sold}
+                                onChange={e => setEditRowForm(prev => ({ ...prev, sold: e.target.value }))}
+                                className="w-16 px-2 py-1 border border-emerald-300 bg-white rounded-lg text-center font-bold text-emerald-700 outline-none focus:ring-2 focus:ring-emerald-200 text-sm"
+                              />
+                            ) : (
+                              `${item.soldQuantity} pcs`
+                            )}
+                          </td>
+                          <td className="p-4 text-center font-semibold text-red-500">
+                            {isEditing ? (
+                              <input
+                                type="number"
+                                min="0"
+                                max={item.morningProduction}
+                                value={editRowForm.realWaste}
+                                onChange={e => setEditRowForm(prev => ({ ...prev, realWaste: e.target.value }))}
+                                className="w-16 px-2 py-1 border border-red-300 bg-white rounded-lg text-center font-bold text-red-600 outline-none focus:ring-2 focus:ring-red-200 text-sm"
+                              />
+                            ) : (
+                              `${item.realWaste || 0} pcs`
+                            )}
+                          </td>
+                          <td className="p-4 text-center font-semibold text-amber-600">
+                            {isEditing ? (
+                              <input
+                                type="number"
+                                min="0"
+                                max={item.morningProduction}
+                                value={editRowForm.reusableWaste}
+                                onChange={e => setEditRowForm(prev => ({ ...prev, reusableWaste: e.target.value }))}
+                                className="w-16 px-2 py-1 border border-amber-300 bg-white rounded-lg text-center font-bold text-amber-700 outline-none focus:ring-2 focus:ring-amber-200 text-sm"
+                              />
+                            ) : (
+                              `${item.reusableWaste || 0} pcs`
+                            )}
+                          </td>
+                          <td className="p-4 text-center">
+                            {isEditing ? (
+                              <div className="flex items-center justify-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isSavingRowEdit || isMismatch}
+                                  onClick={() => handleSaveEditRow(item)}
+                                  title="Simpan perubahan baris"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-500 hover:bg-emerald-600 text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                  <Check size={13} /> {isSavingRowEdit ? "..." : "Simpan"}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingRowEdit}
+                                  onClick={cancelEditRow}
+                                  title="Batal"
+                                  className="p-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600 transition-colors"
+                                >
+                                  <X size={13} />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={Boolean(editingLogId) || isSavingRowEdit}
+                                onClick={() => startEditRow(item)}
+                                title="Edit baris produk ini"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-600 border border-blue-100 transition-colors disabled:opacity-40"
+                              >
+                                <Pencil size={13} /> Edit
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                        {isMismatch && (
+                          <tr className="bg-red-50/70">
+                            <td colSpan={6} className="px-4 py-2 text-[11px] font-semibold text-red-600">
+                              Validasi: Total ({editSold} + {editReal} + {editRetur} = {editTotal} pcs) harus sama persis dengan Stok Live ({item.morningProduction} pcs).
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="p-4 bg-gray-50 border-t border-gray-100 flex items-center justify-between gap-3">
+              <div className="text-xs text-gray-600">
+                Total: <b>{activeDetailSession.items.length} produk</b> • Terjual: <b className="text-emerald-600">{activeDetailSession.totalSold} pcs</b> • Waste: <b className="text-rose-500">{activeDetailSession.totalWaste} pcs</b>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDetailSessionKey(null)}
+                  className="px-4 py-2 bg-white border border-gray-200 text-gray-600 rounded-xl text-xs font-bold hover:bg-gray-100"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  disabled={voidingKey === activeDetailSession.key}
+                  onClick={() =>
+                    handleVoidOpname({
+                      key: activeDetailSession.key,
+                      batchId: activeDetailSession.batchId,
+                      date: activeDetailSession.date,
+                      canal: activeDetailSession.canal,
+                      subLocation: activeDetailSession.subLocation,
+                      itemCount: activeDetailSession.items.length,
+                    })
+                  }
+                  className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Trash2 size={14} /> Void Sesi
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Global Stock Modal */}
       {showGlobalStock && (

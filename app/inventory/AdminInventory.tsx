@@ -432,9 +432,9 @@ export default function AdminInventory() {
                 <Edit2 size={18} /> Edit
               </button>
               <button 
-                onClick={() => {
-                  deleteProduct(viewingProduct.id);
-                  setViewingProduct(null);
+                onClick={async () => {
+                  const success = await deleteProduct(viewingProduct.id);
+                  if (success) setViewingProduct(null);
                 }}
                 className="flex-1 flex items-center justify-center gap-2 py-3 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl font-bold transition-colors text-sm"
               >
